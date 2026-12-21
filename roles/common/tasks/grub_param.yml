@@ -1,0 +1,19 @@
+---
+# Ensure one kernel command-line parameter is set in GRUB. The caller sets `grub_param`.
+# The lookahead makes the regexp match only while the parameter is still missing,
+# so a second run changes nothing.
+- name: "Add kernel parameter {{ grub_param }} to the GRUB defaults"
+  ansible.builtin.lineinfile:
+    path: "{{ sb_root }}/etc/default/grub"
+    regexp: '^GRUB_CMDLINE_LINUX_DEFAULT="(?!(?:[^"]*\s)?{{ grub_param | regex_escape }}(?:\s[^"]*)?"\s*$)([^"]*?)\s*"\s*$'
+    line: 'GRUB_CMDLINE_LINUX_DEFAULT="\1 {{ grub_param }}"'
+    backrefs: true
+  become: true
+  notify: Update GRUB
+
+- name: Tidy the GRUB kernel parameter list
+  ansible.builtin.replace:
+    path: "{{ sb_root }}/etc/default/grub"
+    regexp: '^(GRUB_CMDLINE_LINUX_DEFAULT=")\s+'
+    replace: '\1'
+  become: true

@@ -1,0 +1,10 @@
+---
+shell_set_default: true
+shell_packages:
+  - zsh
+  - fonts-powerline
+  - figlet
+  - lolcat
+shell_omz_repo: https://github.com/ohmyzsh/ohmyzsh.git
+shell_p10k_repo: https://github.com/romkatv/powerlevel10k.git
+shell_highlight_repo: https://github.com/zsh-users/zsh-syntax-highlighting.git

@@ -1,0 +1,5 @@
+---
+claude_workspace_dir: "{{ sb_home }}/work"
+claude_cmm_maintain: true
+claude_cmm_repo: https://github.com/0xc0c0/claude-multi-manage.git
+claude_cmm_dir: "{{ claude_workspace_dir }}/claude-multi-manage"

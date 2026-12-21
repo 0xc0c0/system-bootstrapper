@@ -1,0 +1,16 @@
+---
+virtualization_packages:
+  - qemu-system-x86
+  - qemu-utils
+  - libvirt-daemon-system
+  - libvirt-clients
+  - virtinst
+  - virt-manager
+  - virt-viewer
+  - ovmf
+  - swtpm
+  - swtpm-tools
+  - dnsmasq-base
+virtualization_groups:
+  - libvirt
+  - kvm

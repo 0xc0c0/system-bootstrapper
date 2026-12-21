@@ -1,0 +1,26 @@
+---
+base_upgrade: true
+base_apt_force_ipv4: false
+base_extra_packages: ""
+base_apt_components: main contrib non-free non-free-firmware
+base_kernel_headers: "linux-headers-{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(ansible_facts['architecture'], 'amd64') }}"
+base_packages:
+  - bash-completion
+  - build-essential
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - htop
+  - jq
+  - lshw
+  - man-db
+  - pciutils
+  - rsync
+  - tmux
+  - tree
+  - unzip
+  - usbutils
+  - vim
+  - wget
+  - zip

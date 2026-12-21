@@ -1,0 +1,15 @@
+---
+# Needs the non-free components and kernel headers, both of which the base module provides.
+- name: Install the NVIDIA driver
+  ansible.builtin.apt:
+    name: "{{ nvidia_packages }}"
+    state: present
+  become: true
+  when: sb_live
+
+- name: Turn on kernel modesetting for the NVIDIA driver
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: grub_param
+  vars:
+    grub_param: "{{ nvidia_kernel_param }}"

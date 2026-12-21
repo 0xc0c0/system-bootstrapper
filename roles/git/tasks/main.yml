@@ -1,0 +1,22 @@
+---
+- name: Install git and the forge command-line tools
+  ansible.builtin.apt:
+    name: >-
+      {{ ['git']
+         + (['gh'] if git_github | bool else [])
+         + (['glab'] if (git_gitlab_hosts | default('', true) | string | trim | length > 0) else []) }}
+    state: present
+  become: true
+  when: sb_live
+
+- name: Set the git identity
+  community.general.git_config:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    scope: global
+  loop:
+    - {name: user.name, value: "{{ git_user_name }}"}
+    - {name: user.email, value: "{{ git_user_email }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.value | string | length > 0

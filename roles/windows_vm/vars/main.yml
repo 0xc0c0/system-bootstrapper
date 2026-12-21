@@ -1,0 +1,43 @@
+---
+windows_vm_images: /var/lib/libvirt/images
+windows_vm_work_dir: "/var/lib/libvirt/sb/{{ windows_vm_name }}"
+windows_vm_disk: "{{ windows_vm_images }}/{{ windows_vm_name }}.qcow2"
+windows_vm_iso_dest: "{{ windows_vm_images }}/sb-{{ windows_vm_name }}-windows.iso"
+windows_vm_virtio_iso: "{{ windows_vm_images }}/virtio-win.iso"
+windows_vm_unattend_iso: "{{ windows_vm_images }}/sb-{{ windows_vm_name }}-unattend.iso"
+windows_vm_unattended: "{{ windows_vm_install == 'unattended' }}"
+
+# Microsoft's generic installation keys. They select the edition during Setup and do
+# not activate Windows.
+windows_vm_generic_keys:
+  pro: VK7JG-NPHTM-C97JM-9MPGT-3V66T
+  home: YTMG3-N6DKC-DKB77-7M9GH-8HVX7
+windows_vm_product_key: "{{ windows_vm_generic_keys.get(windows_vm_edition, '') }}"
+windows_vm_computer_name: "{{ (windows_vm_name | upper | regex_replace('[^A-Z0-9-]', '-'))[:15] }}"
+
+# Boot order: the empty disk first, so that after Setup's first reboot the firmware
+# starts the installed system and never the DVD again.
+windows_vm_argv: "{{ windows_vm_argv_base + (windows_vm_argv_unattend if windows_vm_unattended else []) }}"
+windows_vm_argv_base:
+  - virt-install
+  - --connect=qemu:///system
+  - "--name={{ windows_vm_name }}"
+  - --osinfo=win11
+  - "--memory={{ (windows_vm_memory_gb | int) * 1024 }}"
+  - "--vcpus={{ windows_vm_cpus | int }},sockets=1,cores={{ windows_vm_cpus | int }},threads=1"
+  - --cpu=host-passthrough
+  - --machine=q35
+  - --boot=uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=yes
+  - --tpm=backend.type=emulator,backend.version=2.0,model=tpm-crb
+  - "--disk=path={{ windows_vm_disk }},format=qcow2,bus={{ windows_vm_disk_bus }},driver.discard=unmap,boot.order=1"
+  - "--disk=path={{ windows_vm_iso_dest }},device=cdrom,bus=sata,boot.order=2"
+  - "--disk=path={{ windows_vm_virtio_iso }},device=cdrom,bus=sata"
+  - "--network=network=default,model={{ windows_vm_nic_model }}"
+  - --graphics=spice
+  - --video=qxl
+  - --sound=ich9
+  - --import
+  - --noautoconsole
+  - --print-xml
+windows_vm_argv_unattend:
+  - "--disk=path={{ windows_vm_unattend_iso }},device=cdrom,bus=sata"

@@ -1,0 +1,37 @@
+---
+- name: Install i3 and its session tools
+  ansible.builtin.apt:
+    name: "{{ desktop_i3_packages }}"
+    state: present
+  become: true
+  when: sb_live
+
+- name: Create the i3 config.d directory
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config/i3/config.d"
+    state: directory
+    mode: "0755"
+
+- name: Look for an i3 config
+  ansible.builtin.stat:
+    path: "{{ sb_home }}/.config/i3/config"
+  register: desktop_i3_config
+
+# Normally the dotfiles provide the config. Without one, start from i3's stock file.
+- name: Start from the stock i3 config when there is none
+  ansible.builtin.copy:
+    src: /etc/i3/config
+    dest: "{{ sb_home }}/.config/i3/config"
+    remote_src: true
+    force: false
+    mode: "0644"
+  when: not desktop_i3_config.stat.exists
+
+# The one line this tool adds to your own config; everything else lives in config.d.
+- name: Load config.d fragments from the i3 config
+  ansible.builtin.lineinfile:
+    path: "{{ sb_home }}/.config/i3/config"
+    line: "{{ desktop_i3_include_line }}"
+    insertafter: EOF
+  when: desktop_i3_config.stat.exists or not ansible_check_mode
+  notify: Reload i3

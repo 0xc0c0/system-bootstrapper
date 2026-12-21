@@ -1,0 +1,55 @@
+title: Git, GitHub CLI and GitLab CLI
+description: Your git identity, with gh and glab installed and signed in.
+kind: core
+order: 70
+questions:
+  - var: git_user_name
+    prompt: Name for your git commits
+    type: text
+    default_cmd: git config --global user.name
+    required: true
+  - var: git_user_email
+    prompt: E-mail for your git commits
+    type: text
+    default_cmd: git config --global user.email
+    required: true
+  - var: git_github
+    prompt: Set up the GitHub CLI (gh)?
+    type: bool
+    default: true
+  - var: git_gitlab_hosts
+    prompt: GitLab hosts for glab (space separated, empty to skip glab)
+    type: text
+    default: gitlab.com
+steps:
+  - name: Sign in to GitHub with gh
+    when: {git_github: true}
+    unless: gh auth status --hostname github.com
+    command: gh auth login --hostname github.com --git-protocol https --web
+    after: gh auth setup-git --hostname github.com
+  - name: Sign in to GitLab at {{ item }} with glab
+    foreach: git_gitlab_hosts
+    unless: glab auth status --hostname {{ item|q }}
+    command: glab auth login --hostname {{ item|q }}
+checks:
+  - name: git identity is set
+    command: test -n "$(git config --global user.name)" && test -n "$(git config --global user.email)"
+    hint: "Run: sb apply -m git"
+  - name: gh is signed in to github.com
+    command: gh auth status --hostname github.com
+    when: {git_github: true}
+    hint: "Run: gh auth login   (sb apply -m git offers it too)"
+  - name: git pushes to github.com with gh's credentials
+    command: git config --global --get-all credential.https://github.com.helper | grep -q 'gh auth git-credential'
+    when: {git_github: true}
+    warn: true
+    hint: "Run: gh auth setup-git"
+  - name: glab is signed in to its hosts
+    command: |
+      for h in {{ git_gitlab_hosts }}; do
+        glab auth status --hostname "$h" >/dev/null 2>&1 || { echo "not signed in: $h"; exit 1; }
+      done
+    only_if: test -n {{ git_gitlab_hosts|q }}
+    warn: true
+    show: true
+    hint: "Run: glab auth login --hostname <host>"

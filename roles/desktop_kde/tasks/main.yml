@@ -1,0 +1,25 @@
+---
+- name: Install KDE Plasma and SDDM
+  ansible.builtin.apt:
+    name:
+      - "{{ desktop_kde_flavor }}"
+      - sddm
+    state: present
+  become: true
+  when: sb_live
+
+- name: Look for an enabled display manager
+  ansible.builtin.stat:
+    path: /etc/systemd/system/display-manager.service
+  register: desktop_kde_dm
+  when: sb_live
+
+# Only claim the slot when it is free; another display manager is left alone and reported by `sb check`.
+- name: Enable SDDM as the display manager
+  ansible.builtin.systemd_service:
+    name: sddm.service
+    enabled: true
+  become: true
+  when:
+    - sb_live
+    - not desktop_kde_dm.stat.exists

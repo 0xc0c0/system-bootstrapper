@@ -1,0 +1,12 @@
+{
+  "policies": {
+    "ExtensionSettings": {
+{% for extension in firefox_extensions %}
+      {{ extension.id | to_json }}: {
+        "installation_mode": "force_installed",
+        "install_url": {{ extension.install_url | to_json }}
+      }{{ '' if loop.last else ',' }}
+{% endfor %}
+    }
+  }
+}

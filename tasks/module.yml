@@ -1,0 +1,15 @@
+---
+# One module is one role. A failure ends that module only; later modules still run.
+- name: "Start module {{ sb_module }}"
+  ansible.builtin.set_fact:
+    sb_current_module: "{{ sb_module }}"
+
+- name: "Module {{ sb_module }}"
+  block:
+    - name: "Include role {{ sb_module }}"
+      ansible.builtin.include_role:
+        name: "{{ sb_module }}"
+  rescue:
+    - name: "Mark {{ sb_module }} as failed"
+      ansible.builtin.set_fact:
+        sb_failed_modules: "{{ sb_failed_modules + [sb_module] }}"

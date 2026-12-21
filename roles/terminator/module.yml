@@ -1,0 +1,16 @@
+title: Terminator terminal
+description: Installs Terminator, makes it the default terminal, and seeds its config once.
+kind: core
+order: 60
+questions:
+  - var: terminator_font_size
+    prompt: Terminator font size in points (the display DPI does the scaling, so 10 or 11 is normal)
+    type: int
+    default: 11
+checks:
+  - name: Terminator is the default terminal
+    command: |
+      update-alternatives --query x-terminal-emulator | grep -qx 'Value: /usr/bin/terminator'
+    hint: "Run: sb apply -m terminator"
+  - name: Terminator has a config
+    command: test -f "$HOME/.config/terminator/config"

@@ -1,0 +1,14 @@
+---
+# First install only. An existing ~/.dotfiles is yours to manage with the `dotfiles` alias.
+- name: Clone the dotfiles and check them out over the home directory
+  ansible.builtin.script:
+    cmd: "install-dotfiles.sh {{ dotfiles_repo | quote }}"
+    creates: "{{ sb_home }}/.dotfiles"
+  register: dotfiles_install
+
+- name: Show what the dotfiles install did
+  ansible.builtin.debug:
+    msg: "{{ dotfiles_install.stdout_lines | default([]) }}"
+  when:
+    - dotfiles_install is changed
+    - not ansible_check_mode

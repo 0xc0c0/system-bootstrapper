@@ -1,0 +1,24 @@
+title: zsh, oh-my-zsh and powerlevel10k
+description: The login shell setup the dotfiles expect, plus ~/.local/bin on PATH.
+kind: core
+order: 20
+questions:
+  - var: shell_set_default
+    prompt: Make zsh your login shell?
+    type: bool
+    default: true
+checks:
+  - name: zsh is the login shell
+    command: |
+      getent passwd "$USER" | cut -d: -f7 | grep -q 'zsh$'
+    when: {shell_set_default: true}
+    hint: "Run: sb apply -m shell (takes effect at next login)"
+  - name: oh-my-zsh, powerlevel10k and zsh-syntax-highlighting are present
+    command: |
+      for d in "" custom/themes/powerlevel10k custom/plugins/zsh-syntax-highlighting; do
+        [ -d "$HOME/.oh-my-zsh/$d" ] || { echo "missing: ~/.oh-my-zsh/$d"; exit 1; }
+      done
+    show: true
+  - name: ~/.local/bin is on PATH in a login zsh
+    command: zsh -lc 'print -r -- $PATH' 2>/dev/null | tr ':' '\n' | grep -qx "$HOME/.local/bin"
+    only_if: command -v zsh

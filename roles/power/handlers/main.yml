@@ -1,0 +1,26 @@
+---
+- name: Reload logind
+  ansible.builtin.command: systemctl kill --kill-whom=main --signal=HUP systemd-logind.service
+  become: true
+  changed_when: false
+  when: sb_live
+
+- name: Apply the idle policy to this X session
+  ansible.builtin.command: "{{ sb_home }}/.local/bin/sb-i3-power"
+  changed_when: false
+  failed_when: false
+  when:
+    - sb_live
+    - ansible_facts['env']['XDG_CURRENT_DESKTOP'] | default('') == 'i3'
+
+# Only does something inside a running Plasma session; harmless elsewhere.
+- name: Reload Plasma power settings
+  ansible.builtin.shell: |
+    qdbus6 org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement org.kde.Solid.PowerManagement.reparseConfiguration
+    qdbus6 org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement org.kde.Solid.PowerManagement.refreshStatus
+    qdbus6 org.freedesktop.ScreenSaver /ScreenSaver org.kde.screensaver.configure
+  changed_when: false
+  failed_when: false
+  when:
+    - sb_live
+    - ansible_facts['env']['XDG_CURRENT_DESKTOP'] | default('') == 'KDE'

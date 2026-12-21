@@ -1,0 +1,13 @@
+---
+desktop_i3_packages:
+  - i3
+  - i3lock
+  - i3status
+  - suckless-tools      # dmenu
+  - dunst
+  - xss-lock
+  - x11-xserver-utils   # xset, xrandr
+  - pulseaudio-utils    # pactl, used by the volume keys
+  - libnotify-bin
+  - pianobar            # started by the dotfiles' i3 layout
+desktop_i3_include_line: "include ~/.config/i3/config.d/*.conf"

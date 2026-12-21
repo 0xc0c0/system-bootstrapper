@@ -1,0 +1,20 @@
+---
+power_idle_seconds: "{{ (power_idle_minutes | int) * 60 }}"
+
+# Plasma keeps these per power profile in powerdevilrc, group [<profile>][Display].
+power_plasma_display: "{{ power_plasma_display_on if power_idle_policy == 'always-on' else power_plasma_display_blank }}"
+power_plasma_display_on:
+  - {key: TurnOffDisplayWhenIdle, value: "false"}
+  - {key: DimDisplayWhenIdle, value: "false"}
+power_plasma_display_blank:
+  - {key: TurnOffDisplayWhenIdle, value: "true"}
+  - {key: TurnOffDisplayIdleTimeoutSec, value: "{{ power_idle_seconds }}"}
+
+# kscreenlockerrc, group [Daemon]. Timeout is in minutes.
+power_plasma_lock: "{{ power_plasma_lock_on if power_idle_policy == 'blank-lock' else power_plasma_lock_off }}"
+power_plasma_lock_on:
+  - {key: Autolock, value: "true"}
+  - {key: Timeout, value: "{{ power_idle_minutes | int }}"}
+  - {key: LockOnResume, value: "true"}
+power_plasma_lock_off:
+  - {key: Autolock, value: "false"}

@@ -1,0 +1,8 @@
+---
+- name: Add each extra kernel parameter
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: grub_param
+  loop: "{{ kernel_params_extra | default('', true) | string | split }}"
+  loop_control:
+    loop_var: grub_param

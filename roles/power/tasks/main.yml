@@ -1,0 +1,132 @@
+---
+# --- System-wide: no suspend, no hibernate -------------------------------------------
+
+- name: Mask or unmask the sleep targets
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: "{{ power_block_sleep | bool }}"
+  loop: "{{ power_sleep_targets }}"
+  become: true
+  when: sb_live
+
+- name: Create the systemd drop-in directories
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/systemd/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - sleep.conf.d
+    - logind.conf.d
+  become: true
+  when: power_block_sleep | bool
+
+- name: Tell systemd to refuse suspend and hibernate
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/etc/systemd/sleep.conf.d/50-sb-power.conf"
+    content: |
+      # Managed by system-bootstrapper (power module).
+      [Sleep]
+      AllowSuspend=no
+      AllowHibernation=no
+      AllowSuspendThenHibernate=no
+      AllowHybridSleep=no
+    mode: "0644"
+  become: true
+  when: power_block_sleep | bool
+
+# A closed lid locks the session instead of sleeping; the sleep keys do nothing.
+- name: Tell logind to ignore the sleep keys
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/etc/systemd/logind.conf.d/50-sb-power.conf"
+    content: |
+      # Managed by system-bootstrapper (power module).
+      [Login]
+      HandleSuspendKey=ignore
+      HandleHibernateKey=ignore
+      HandleLidSwitch=lock
+      HandleLidSwitchExternalPower=lock
+      HandleLidSwitchDocked=ignore
+      IdleAction=ignore
+    mode: "0644"
+  become: true
+  when: power_block_sleep | bool
+  notify: Reload logind
+
+- name: Remove the sleep-blocking drop-ins
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/systemd/{{ item }}/50-sb-power.conf"
+    state: absent
+  loop:
+    - sleep.conf.d
+    - logind.conf.d
+  become: true
+  when: not (power_block_sleep | bool)
+  notify: Reload logind
+
+# --- i3 (X11): idle policy applied by a small script at session start -----------------
+
+- name: Create the directories for the i3 idle policy
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ sb_home }}/.local/bin"
+    - "{{ sb_home }}/.config/i3/config.d"
+
+- name: Install the i3 idle-policy script
+  ansible.builtin.template:
+    src: sb-i3-power.j2
+    dest: "{{ sb_home }}/.local/bin/sb-i3-power"
+    mode: "0755"
+  notify: Apply the idle policy to this X session
+
+- name: Run the idle-policy script from i3
+  ansible.builtin.copy:
+    src: 10-power.conf
+    dest: "{{ sb_home }}/.config/i3/config.d/10-power.conf"
+    mode: "0644"
+
+# --- Plasma 6: the same policy in its own settings files ------------------------------
+# KDE writes nested groups as [AC][Display]; ini_file adds the outer brackets itself.
+
+- name: Plasma never suspends when idle
+  community.general.ini_file:
+    path: "{{ sb_home }}/.config/powerdevilrc"
+    section: "{{ item }}][SuspendAndShutdown"
+    option: AutoSuspendAction
+    value: "0"
+    no_extra_spaces: true
+    create: true
+    mode: "0600"
+  loop: "{{ power_plasma_profiles }}"
+  when: power_block_sleep | bool
+  notify: Reload Plasma power settings
+
+- name: Plasma display behaviour when idle
+  community.general.ini_file:
+    path: "{{ sb_home }}/.config/powerdevilrc"
+    section: "{{ item.0 }}][Display"
+    option: "{{ item.1.key }}"
+    value: "{{ item.1.value }}"
+    no_extra_spaces: true
+    create: true
+    mode: "0600"
+  loop: "{{ power_plasma_profiles | product(power_plasma_display) | list }}"
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1.key }}={{ item.1.value }}"
+  notify: Reload Plasma power settings
+
+- name: Plasma automatic screen locking
+  community.general.ini_file:
+    path: "{{ sb_home }}/.config/kscreenlockerrc"
+    section: Daemon
+    option: "{{ item.key }}"
+    value: "{{ item.value }}"
+    no_extra_spaces: true
+    create: true
+    mode: "0600"
+  loop: "{{ power_plasma_lock }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+  notify: Reload Plasma power settings

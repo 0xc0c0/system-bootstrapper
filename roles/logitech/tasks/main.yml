@@ -1,0 +1,91 @@
+---
+- name: Install Solaar
+  ansible.builtin.apt:
+    name: solaar
+    state: present
+  become: true
+  when:
+    - sb_live
+    - logitech_tool in ['solaar', 'both']
+
+- name: Look for OpenLogi
+  ansible.builtin.stat:
+    path: /usr/bin/openlogi
+  register: logitech_openlogi
+  when: sb_live
+
+# The same steps as the project's install.sh: download the release package, verify its
+# minisign signature against the pinned key, and only then install it as root.
+- name: Install OpenLogi from its signed release
+  when:
+    - sb_live
+    - logitech_tool in ['openlogi', 'both']
+    - not logitech_openlogi.stat.exists
+    - not ansible_check_mode
+  block:
+    - name: Install minisign
+      ansible.builtin.apt:
+        name: minisign
+        state: present
+      become: true
+
+    - name: Find the latest OpenLogi release
+      ansible.builtin.uri:
+        url: "{{ logitech_openlogi_releases }}/latest"
+        method: HEAD
+        follow_redirects: safe
+      register: logitech_latest
+
+    - name: Work out the release tag
+      ansible.builtin.set_fact:
+        logitech_tag: "{{ logitech_latest.url | regex_replace('^.*/releases/tag/', '') }}"
+
+    - name: Refuse an unexpected release tag
+      ansible.builtin.assert:
+        that: logitech_tag is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+        fail_msg: "GitHub pointed at an unexpected release: {{ logitech_latest.url }}"
+        quiet: true
+
+    - name: Create a download directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: sb-openlogi-
+      register: logitech_tmp
+
+    - name: Download the package and its signature
+      ansible.builtin.get_url:
+        url: "{{ logitech_openlogi_releases }}/download/{{ logitech_tag }}/{{ item }}"
+        dest: "{{ logitech_tmp.path }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - "openlogi-{{ logitech_tag }}-linux-{{ logitech_deb_arch }}.deb"
+        - "openlogi-{{ logitech_tag }}-linux-{{ logitech_deb_arch }}.deb.minisig"
+
+    - name: Verify the package signature
+      ansible.builtin.command:
+        argv:
+          - minisign
+          - -V
+          - -P
+          - "{{ logitech_openlogi_minisign_key }}"
+          - -m
+          - "{{ logitech_tmp.path }}/openlogi-{{ logitech_tag }}-linux-{{ logitech_deb_arch }}.deb"
+          - -x
+          - "{{ logitech_tmp.path }}/openlogi-{{ logitech_tag }}-linux-{{ logitech_deb_arch }}.deb.minisig"
+      changed_when: false
+
+    - name: Install the verified OpenLogi package
+      ansible.builtin.apt:
+        deb: "{{ logitech_tmp.path }}/openlogi-{{ logitech_tag }}-linux-{{ logitech_deb_arch }}.deb"
+      become: true
+
+    - name: Start the OpenLogi agent for this user
+      ansible.builtin.command: systemctl --user enable --now openlogi-agent.service
+      changed_when: true
+      failed_when: false
+  always:
+    - name: Remove the download directory
+      ansible.builtin.file:
+        path: "{{ logitech_tmp.path }}"
+        state: absent
+      when: logitech_tmp.path is defined

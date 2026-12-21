@@ -1,0 +1,27 @@
+title: YubiKey for GPG and SSH
+description: Smart-card tooling and a gpg-agent that serves SSH keys from the YubiKey.
+kind: optional
+order: 150
+detect:
+  command: lsusb | grep -qi yubi
+  reason: YubiKey attached
+questions:
+  - var: yubikey_key_email
+    prompt: E-mail of your public GPG key, to import it from a keyserver (empty to skip)
+    type: text
+    default: ""
+steps:
+  - name: Import the public key for {{ yubikey_key_email }}
+    unless: test -z {{ yubikey_key_email|q }} || gpg --list-keys {{ yubikey_key_email|q }}
+    command: gpg --keyserver keyserver.ubuntu.com --search-keys {{ yubikey_key_email|q }}
+checks:
+  - name: gpg-agent serves SSH keys
+    command: grep -qx 'enable-ssh-support' "$HOME/.gnupg/gpg-agent.conf"
+    hint: "Run: sb apply -m yubikey"
+  - name: Smart-card daemon is available
+    command: systemctl is-enabled pcscd.socket
+  - name: A YubiKey is plugged in and readable
+    command: gpg --card-status | grep -m1 -E 'Serial number|Application ID'
+    warn: true
+    show: true
+    hint: Plug the key in. If it still fails, restart the agent with `gpgconf --kill all`.

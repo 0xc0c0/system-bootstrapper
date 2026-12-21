@@ -1,0 +1,18 @@
+---
+windows_vm_name: win11
+windows_vm_iso: ""
+windows_vm_cpus: 8
+windows_vm_memory_gb: 16
+windows_vm_disk_gb: 128
+windows_vm_install: unattended   # unattended | attended
+windows_vm_edition: pro          # pro | home | ask
+windows_vm_user: "{{ sb_user }}"
+windows_vm_password: ""
+
+# Not asked; change them in ~/.config/system-bootstrapper/host.yml when needed.
+windows_vm_locale: en-US
+windows_vm_timezone: Mountain Standard Time   # a Windows time zone name
+windows_vm_disk_bus: virtio    # "sata" needs no driver during Setup, at some cost in speed
+windows_vm_nic_model: virtio   # "e1000e" needs no driver
+windows_vm_boot_key_seconds: 20
+windows_vm_virtio_url: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso

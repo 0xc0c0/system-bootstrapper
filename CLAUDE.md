@@ -1,0 +1,50 @@
+# system-bootstrapper
+
+Personal tool that configures the owner's Debian 13 (trixie) machines. README.md has
+the user-facing description; this file is what to know before changing the code.
+
+## Rules
+
+- Commit after every coherent change and push to `origin` (github.com/0xc0c0/system-bootstrapper).
+- The repository is public. Never commit machine-specific or private data: hostnames,
+  e-mail addresses, monitor serials, internal URLs, passwords. Those belong in the
+  machine's answers file, `~/.config/system-bootstrapper/host.yml`.
+- Debian 13 only. Do not add branches for other distributions.
+- Prefer an Ansible module that converges over a shell command. When only a command
+  will do, guard it (`creates:`, a prior read-only probe) and add a check in `module.yml`.
+
+## Shape
+
+- `bootstrap.sh`: bash, stage 0. Installs prerequisites with apt, hands over to `sb`.
+- `sb` + `sblib/`: Python standard library, PyYAML, and questionary when present
+  (every prompt has a plain `input()` fallback). No other dependencies.
+- `site.yml` + `tasks/module.yml`: loops over the chosen modules; a failed module is
+  recorded and the rest still run.
+- `roles/<name>/`: one module. `module.yml` is read by `sb` only; Ansible ignores it.
+  `roles/common/` has shared task files and no `module.yml`, so it is not a module.
+- `plugins/callback/sb_report.py`: writes task results to a file `sb` reads.
+
+## Conventions the tests enforce
+
+- Every task is named and uses a fully qualified module name.
+- `apt`, `systemd_service`, `user`, `alternatives`, and any `command`/`shell` with
+  `become` need `when: sb_live`.
+- A literal system path in `path:`/`dest:` starts with `{{ sb_root }}` unless the task
+  is guarded by `sb_live`.
+- Question variables are named `<module>_...` and have a default in `defaults/main.yml`.
+- `when:` conditions must evaluate to real booleans (ansible-core 2.19 rejects
+  strings): write `x | bool`, `x | length > 0`, never a bare string variable.
+- User paths use `{{ sb_home }}`, never `~`, because `~` means root's home under `become`.
+
+## Testing
+
+```sh
+python3 -m unittest discover -s tests   # static; no Ansible needed
+tests/scratch-run.sh                    # full apply into a scratch root and home, twice
+./sb plan --no-sudo                     # dry run against the real machine without sudo
+./sb check                              # read-only checks
+```
+
+Real root tasks (packages, services, GRUB, libvirt) can only be exercised by the
+owner running `./sb` with their sudo password. Say so plainly when a change touches
+them and has not been run for real.

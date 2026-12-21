@@ -1,0 +1,71 @@
+title: Sleep and idle policy
+description: Blocks suspend and hibernate system-wide and sets what the displays do when idle, in i3 and in Plasma.
+kind: core
+order: 50
+questions:
+  - var: power_block_sleep
+    prompt: Block suspend and hibernate on this machine?
+    type: bool
+    default: true
+  - var: power_idle_policy
+    prompt: What should the displays do when the machine sits idle?
+    type: choice
+    choices:
+      - {value: blank-lock, label: "Blank and lock"}
+      - {value: blank, label: "Blank, stay unlocked"}
+      - {value: always-on, label: "Stay on, never lock automatically"}
+    default: blank-lock
+  - var: power_idle_minutes
+    prompt: Idle minutes before that happens
+    type: int
+    default: 15
+    when: {power_idle_policy: [blank-lock, blank]}
+checks:
+  - name: Suspend and hibernate targets are masked
+    command: |
+      for t in sleep suspend hibernate hybrid-sleep suspend-then-hibernate; do
+        [ "$(systemctl is-enabled "$t.target" 2>/dev/null)" = masked ] || { echo "$t.target is not masked"; exit 1; }
+      done
+    when: {power_block_sleep: true}
+    show: true
+    hint: "Run: sb apply -m power"
+  - name: systemd refuses suspend and hibernate requests
+    command: |
+      conf=$(systemd-analyze cat-config systemd/sleep.conf 2>/dev/null)
+      echo "$conf" | grep -q '^AllowSuspend=no' && echo "$conf" | grep -q '^AllowHibernation=no'
+    when: {power_block_sleep: true}
+    hint: "Run: sb apply -m power"
+  - name: logind ignores the sleep keys
+    command: systemd-analyze cat-config systemd/logind.conf 2>/dev/null | grep -q '^HandleSuspendKey=ignore'
+    when: {power_block_sleep: true}
+    hint: "Run: sb apply -m power"
+  - name: Plasma never suspends when idle
+    command: test "$(kreadconfig6 --file powerdevilrc --group AC --group SuspendAndShutdown --key AutoSuspendAction)" = 0
+    only_if: command -v kreadconfig6
+    when: {power_block_sleep: true}
+    hint: "Run: sb apply -m power"
+  - name: Plasma idle screen setting matches the policy ({{ power_idle_policy }})
+    command: |
+      off=$(kreadconfig6 --file powerdevilrc --group AC --group Display --key TurnOffDisplayWhenIdle)
+      lock=$(kreadconfig6 --file kscreenlockerrc --group Daemon --key Autolock)
+      case "{{ power_idle_policy }}" in
+        always-on) [ "$off" = false ] && [ "$lock" = false ] ;;
+        blank) [ "$off" = true ] && [ "$lock" = false ] ;;
+        blank-lock) [ "$off" = true ] && [ "$lock" = true ] ;;
+      esac
+    only_if: command -v kreadconfig6
+    hint: "Run: sb apply -m power"
+  - name: i3 applies the idle policy at start
+    command: test -x "$HOME/.local/bin/sb-i3-power" && test -f "$HOME/.config/i3/config.d/10-power.conf"
+    hint: "Run: sb apply -m power"
+  - name: This X session follows the policy ({{ power_idle_policy }})
+    command: |
+      state=$(xset q)
+      case "{{ power_idle_policy }}" in
+        always-on) echo "$state" | grep -q 'DPMS is Disabled' ;;
+        blank) echo "$state" | grep -q 'DPMS is Enabled' ;;
+        blank-lock) echo "$state" | grep -q 'DPMS is Enabled' && pgrep -x xss-lock >/dev/null ;;
+      esac
+    only_if: test -n "$DISPLAY" && test "$XDG_CURRENT_DESKTOP" = i3
+    warn: true
+    hint: "Restart i3 in place (Mod+Shift+r) or run ~/.local/bin/sb-i3-power"

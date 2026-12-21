@@ -1,0 +1,7 @@
+---
+hardware_health_packages:
+  - rasdaemon
+  - smartmontools
+  - lm-sensors
+  - nvme-cli
+  - memtest86+

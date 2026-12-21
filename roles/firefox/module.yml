@@ -1,0 +1,9 @@
+title: Firefox with managed extensions
+description: Firefox ESR with a system policy that installs your password manager extension.
+kind: optional
+order: 90
+default: true
+checks:
+  - name: Firefox policy installs the managed extensions
+    command: python3 -c 'import json,sys; p=json.load(open("/etc/firefox/policies/policies.json")); sys.exit(0 if p["policies"]["ExtensionSettings"] else 1)'
+    hint: "Run: sb apply -m firefox"

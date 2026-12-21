@@ -1,0 +1,27 @@
+title: Hardware health monitoring
+description: rasdaemon, SMART, sensors and memtest86+ for watching and chasing hardware faults.
+kind: optional
+order: 110
+detect:
+  command: "! systemd-detect-virt --quiet"
+  reason: bare-metal machine
+checks:
+  - name: rasdaemon is recording hardware errors
+    command: systemctl is-active rasdaemon.service
+    hint: "Run: sb apply -m hardware_health"
+  - name: rasdaemon has recorded no hardware errors
+    command: |
+      found=$(ras-mc-ctl --summary 2>&1 | grep -vE '^[[:space:]]*$|^No .* errors\.$' | head -n 1)
+      [ -z "$found" ] || { echo "$found"; exit 1; }
+    sudo: true
+    warn: true
+    show: true
+    hint: "Details: sudo ras-mc-ctl --summary; sudo ras-mc-ctl --errors"
+  - name: The previous boot logged no kernel errors
+    command: |
+      count=$(journalctl -b -1 -k -p 3 -q --no-pager 2>/dev/null | wc -l)
+      [ "$count" -eq 0 ] || { echo "$count error lines"; exit 1; }
+    sudo: true
+    warn: true
+    show: true
+    hint: "Read them with: sudo journalctl -b -1 -k -p 3"

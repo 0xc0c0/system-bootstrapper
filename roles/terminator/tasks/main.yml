@@ -1,0 +1,31 @@
+---
+- name: Install Terminator
+  ansible.builtin.apt:
+    name:
+      - terminator
+      - fonts-dejavu
+    state: present
+  become: true
+  when: sb_live
+
+- name: Make Terminator the default terminal
+  community.general.alternatives:
+    name: x-terminal-emulator
+    path: /usr/bin/terminator
+  become: true
+  when: sb_live
+
+- name: Create the Terminator config directory
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config/terminator"
+    state: directory
+    mode: "0755"
+
+# Seeded once. Terminator rewrites this file from its preferences dialog, so later
+# changes of yours are never overwritten.
+- name: Seed the Terminator config
+  ansible.builtin.template:
+    src: config.j2
+    dest: "{{ sb_home }}/.config/terminator/config"
+    force: false
+    mode: "0644"

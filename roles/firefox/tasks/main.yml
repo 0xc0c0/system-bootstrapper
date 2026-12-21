@@ -1,0 +1,21 @@
+---
+- name: Install Firefox ESR
+  ansible.builtin.apt:
+    name: firefox-esr
+    state: present
+  become: true
+  when: sb_live
+
+- name: Create the Firefox policy directory
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/firefox/policies"
+    state: directory
+    mode: "0755"
+  become: true
+
+- name: Install the Firefox policy
+  ansible.builtin.template:
+    src: policies.json.j2
+    dest: "{{ sb_root }}/etc/firefox/policies/policies.json"
+    mode: "0644"
+  become: true

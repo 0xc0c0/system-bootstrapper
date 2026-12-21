@@ -1,0 +1,30 @@
+#!/bin/sh
+# Managed by system-bootstrapper (power module); edits here are overwritten.
+# Applies the idle policy to the current X session. i3 runs it at start and on restart.
+policy="{{ power_idle_policy }}"
+idle={{ power_idle_seconds }}
+
+[ -n "${DISPLAY:-}" ] || exit 0
+
+# One locker watcher at most; a screen that is locked right now stays locked.
+pkill -x -u "$(id -u)" xss-lock 2>/dev/null || true
+
+case "$policy" in
+  always-on)
+    xset s off -dpms
+    ;;
+  blank)
+    xset s off
+    xset +dpms
+    xset dpms "$idle" "$idle" "$idle"
+    ;;
+  blank-lock)
+    # The X screen-saver timer starts the locker; the monitors power down a minute later.
+    xset s "$idle" 0
+    xset +dpms
+    xset dpms "$((idle + 60))" "$((idle + 60))" "$((idle + 60))"
+    if command -v xss-lock >/dev/null 2>&1; then
+      setsid -f xss-lock -- i3lock -n -c 000000 >/dev/null 2>&1 </dev/null
+    fi
+    ;;
+esac

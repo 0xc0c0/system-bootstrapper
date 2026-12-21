@@ -1,0 +1,14 @@
+---
+power_block_sleep: true
+power_idle_policy: blank-lock   # blank-lock | blank | always-on
+power_idle_minutes: 15
+power_sleep_targets:
+  - sleep.target
+  - suspend.target
+  - hibernate.target
+  - hybrid-sleep.target
+  - suspend-then-hibernate.target
+power_plasma_profiles:
+  - AC
+  - Battery
+  - LowBattery

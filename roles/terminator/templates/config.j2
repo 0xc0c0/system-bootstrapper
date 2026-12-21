@@ -1,0 +1,18 @@
+[global_config]
+[keybindings]
+[profiles]
+  [[default]]
+    use_system_font = False
+    font = {{ terminator_font }} {{ terminator_font_size }}
+    foreground_color = "{{ terminator_foreground }}"
+    background_color = "{{ terminator_background }}"
+    audible_bell = False
+[layouts]
+  [[default]]
+    [[[window0]]]
+      type = Window
+      parent = ""
+    [[[child1]]]
+      type = Terminal
+      parent = window0
+[plugins]

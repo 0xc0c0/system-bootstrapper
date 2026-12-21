@@ -1,0 +1,9 @@
+---
+yubikey_key_email: ""
+yubikey_packages:
+  - gnupg
+  - scdaemon
+  - pcscd
+  - pcsc-tools
+  - dirmngr
+  - yubikey-manager

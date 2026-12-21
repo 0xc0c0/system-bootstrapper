@@ -1,0 +1,23 @@
+title: Dotfiles
+description: Clones your dotfiles repository into ~/.dotfiles and checks it out over the home directory.
+kind: core
+order: 30
+root: false
+questions:
+  - var: dotfiles_repo
+    prompt: Dotfiles repository URL
+    type: text
+    default: https://github.com/0xc0c0/dotfiles.git
+    required: true
+checks:
+  - name: Dotfiles repository is present
+    command: test -d "$HOME/.dotfiles"
+    hint: "Run: sb apply -m dotfiles"
+  - name: Dotfiles have no uncommitted changes
+    command: |
+      changed=$(git --git-dir="$HOME/.dotfiles" --work-tree="$HOME" status --porcelain --untracked-files=no | awk '{print $2}' | xargs)
+      [ -z "$changed" ] || { echo "modified: $changed"; exit 1; }
+    only_if: test -d "$HOME/.dotfiles"
+    warn: true
+    show: true
+    hint: "Review with `dotfiles diff`, then commit and push or discard."

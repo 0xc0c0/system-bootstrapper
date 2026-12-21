@@ -1,0 +1,25 @@
+title: NVIDIA graphics driver
+description: Debian's proprietary NVIDIA driver with kernel modesetting turned on.
+kind: optional
+order: 100
+detect:
+  command: lspci | grep -Ei 'vga|3d|display' | grep -qi nvidia
+  reason: NVIDIA GPU found
+requires: [base]
+checks:
+  - name: NVIDIA driver answers
+    command: nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
+    show: true
+    hint: "Reboot after the first install. With Secure Boot on, the kernel module must be signed first."
+  - name: Kernel modesetting is active (nvidia-drm.modeset=1)
+    command: grep -qw 'nvidia-drm.modeset=1' /proc/cmdline
+    warn: true
+    hint: Reboot to pick up the new kernel command line.
+  - name: Secure Boot is not blocking the driver
+    command: |
+      case "$(mokutil --sb-state 2>/dev/null)" in
+        *enabled*) lsmod | grep -q '^nvidia ' || { echo "Secure Boot is on and the nvidia module is not loaded"; exit 1; } ;;
+      esac
+    warn: true
+    show: true
+    hint: "Enroll a machine owner key for DKMS (https://wiki.debian.org/SecureBoot) or turn Secure Boot off in the firmware."

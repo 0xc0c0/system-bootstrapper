@@ -1,0 +1,30 @@
+title: KDE Plasma 6
+description: Plasma desktop with the SDDM login screen, installed when it is not already there.
+kind: core
+order: 45
+questions:
+  - var: desktop_kde_flavor
+    prompt: Which KDE package set?
+    type: choice
+    choices:
+      - {value: task-kde-desktop, label: "task-kde-desktop: what the Debian installer's KDE option gives you"}
+      - {value: kde-standard, label: "kde-standard: Plasma plus the common KDE apps"}
+      - {value: kde-plasma-desktop, label: "kde-plasma-desktop: Plasma only, minimal"}
+    default: task-kde-desktop
+    default_cmd: |
+      for p in task-kde-desktop kde-standard kde-plasma-desktop; do
+        dpkg -s "$p" >/dev/null 2>&1 && { echo "$p"; break; }
+      done
+checks:
+  - name: Plasma 6 is installed
+    command: plasmashell --version | grep -E ' 6\.'
+    show: true
+    hint: "Run: sb apply -m desktop_kde"
+  - name: SDDM is the display manager
+    command: test "$(cat /etc/X11/default-display-manager 2>/dev/null)" = /usr/bin/sddm
+    warn: true
+    hint: "Another display manager is active. Switch with: sudo dpkg-reconfigure sddm"
+  - name: Boots to the graphical login
+    command: test "$(systemctl get-default)" = graphical.target
+    warn: true
+    hint: "Run: sudo systemctl set-default graphical.target"

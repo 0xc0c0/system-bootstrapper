@@ -1,0 +1,34 @@
+title: KVM and libvirt hypervisor
+description: QEMU/KVM, libvirt, virt-manager, UEFI firmware and a software TPM for running virtual machines.
+kind: optional
+order: 130
+requires: [base]
+checks:
+  - name: KVM is available
+    command: test -e /dev/kvm
+    hint: Turn on SVM/VT-x in the firmware setup.
+  - name: libvirt is running
+    command: systemctl is-active libvirtd.service || systemctl is-active libvirtd.socket
+    hint: "Run: sb apply -m virtualization"
+  - name: You belong to the libvirt and kvm groups
+    command: |
+      for g in libvirt kvm; do
+        id -nG "$USER" | grep -qw "$g" || { echo "not in group: $g"; exit 1; }
+      done
+    show: true
+    hint: "Run: sb apply -m virtualization"
+  - name: This login session has the libvirt group
+    command: id -nG | grep -qw libvirt
+    warn: true
+    hint: Log out and back in so the new group membership takes effect.
+  - name: libvirt's default network is up
+    command: LC_ALL=C virsh --connect qemu:///system net-info default | grep -Eq '^Active:[[:space:]]+yes'
+    only_if: id -nG | grep -qw libvirt
+    hint: "Run: sb apply -m virtualization"
+  - name: Host passes libvirt's QEMU validation
+    command: |
+      problem=$(virt-host-validate qemu 2>&1 | grep -m1 FAIL)
+      [ -z "$problem" ] || { echo "$problem"; exit 1; }
+    only_if: command -v virt-host-validate
+    warn: true
+    show: true

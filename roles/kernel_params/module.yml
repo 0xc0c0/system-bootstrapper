@@ -1,0 +1,24 @@
+title: Extra kernel parameters
+description: Adds parameters to the kernel command line through GRUB.
+kind: optional
+order: 105
+detect:
+  command: grep -qiE 'model name.*(EPYC|Ryzen)' /proc/cpuinfo
+  reason: "AMD Zen CPU; processor.max_cstate=1 works around idle lockups"
+questions:
+  - var: kernel_params_extra
+    prompt: Kernel parameters to add (space separated)
+    type: text
+    default: ""
+    default_cmd: grep -qiE 'model name.*(EPYC|Ryzen)' /proc/cpuinfo && echo processor.max_cstate=1
+    help: "Parameters are only ever added. To remove one, edit /etc/default/grub and run update-grub."
+checks:
+  - name: "Kernel parameters are active: {{ kernel_params_extra }}"
+    command: |
+      for p in {{ kernel_params_extra }}; do
+        grep -qwF -- "$p" /proc/cmdline || { echo "not active yet: $p"; exit 1; }
+      done
+    only_if: test -n {{ kernel_params_extra|q }}
+    warn: true
+    show: true
+    hint: Reboot to pick up the new kernel command line.

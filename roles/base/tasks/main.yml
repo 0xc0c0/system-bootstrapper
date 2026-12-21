@@ -1,0 +1,67 @@
+---
+- name: Make apt use IPv4 only
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/etc/apt/apt.conf.d/99force-ipv4"
+    content: |
+      Acquire::ForceIPv4 "true";
+    mode: "0644"
+  become: true
+  when: base_apt_force_ipv4 | bool
+
+- name: Let apt use IPv6 again
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/apt/apt.conf.d/99force-ipv4"
+    state: absent
+  become: true
+  when: not (base_apt_force_ipv4 | bool)
+
+- name: Look for a one-line-style sources.list
+  ansible.builtin.stat:
+    path: "{{ sb_root }}/etc/apt/sources.list"
+  register: base_sources_classic
+
+- name: Enable contrib and non-free in sources.list
+  ansible.builtin.replace:
+    path: "{{ sb_root }}/etc/apt/sources.list"
+    regexp: '^(deb(?:-src)?[ \t]+(?:\[[^\]]*\][ \t]+)?\S+[ \t]+\S+)[ \t]+main(?:[ \t]+(?:contrib|non-free-firmware|non-free))*[ \t]*$'
+    replace: '\1 {{ base_apt_components }}'
+  become: true
+  register: base_sources_classic_edit
+  when: base_sources_classic.stat.exists
+
+- name: Look for deb822-style debian.sources
+  ansible.builtin.stat:
+    path: "{{ sb_root }}/etc/apt/sources.list.d/debian.sources"
+  register: base_sources_deb822
+
+- name: Enable contrib and non-free in debian.sources
+  ansible.builtin.replace:
+    path: "{{ sb_root }}/etc/apt/sources.list.d/debian.sources"
+    regexp: '^Components:[ \t]*main(?:[ \t]+(?:contrib|non-free-firmware|non-free))*[ \t]*$'
+    replace: 'Components: {{ base_apt_components }}'
+  become: true
+  register: base_sources_deb822_edit
+  when: base_sources_deb822.stat.exists
+
+- name: Refresh the apt package index
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: "{{ 0 if (base_sources_classic_edit is changed or base_sources_deb822_edit is changed) else 3600 }}"
+  become: true
+  when: sb_live
+
+- name: Upgrade installed packages
+  ansible.builtin.apt:
+    upgrade: dist
+    autoremove: true
+  become: true
+  when:
+    - sb_live
+    - base_upgrade | bool
+
+- name: Install everyday tools
+  ansible.builtin.apt:
+    name: "{{ base_packages + [base_kernel_headers] + (base_extra_packages | default('', true) | string | split) }}"
+    state: present
+  become: true
+  when: sb_live

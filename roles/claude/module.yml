@@ -1,0 +1,30 @@
+title: Claude Code and claude-multi-manage
+description: Installs Claude Code and cmm, your tmux session manager for it.
+kind: core
+order: 80
+root: false
+questions:
+  - var: claude_workspace_dir
+    prompt: Directory that holds your project checkouts
+    type: path
+    default: ~/work
+    required: true
+  - var: claude_cmm_maintain
+    prompt: Install cmm's background maintenance timer?
+    type: bool
+    default: true
+checks:
+  - name: Claude Code is installed
+    command: claude --version
+    show: true
+    hint: "Run: sb apply -m claude"
+  - name: cmm is installed
+    command: cmm --version
+    show: true
+    hint: "Run: sb apply -m claude"
+  - name: tmux is installed (cmm needs it)
+    command: command -v tmux
+  - name: cmm maintenance timer is enabled
+    command: systemctl --user is-enabled cmm-maintain.timer
+    when: {claude_cmm_maintain: true}
+    hint: "Run: cmm maintain --install"

@@ -1,0 +1,17 @@
+title: i3 window manager
+description: i3 and its session tools, plus a config.d directory that other modules drop fragments into.
+kind: core
+order: 40
+checks:
+  - name: i3 is installed
+    command: i3 --version
+    show: true
+  - name: i3 config loads the config.d fragments
+    command: grep -qxF 'include ~/.config/i3/config.d/*.conf' "$HOME/.config/i3/config"
+    hint: "Run: sb apply -m desktop_i3"
+  - name: i3 config has no errors
+    command: |
+      out=$(i3 -C -c "$HOME/.config/i3/config" 2>&1) || { echo "$out" | head -n 1; exit 1; }
+      ! echo "$out" | grep -m1 'ERROR'
+    only_if: test -n "$DISPLAY" && test -f "$HOME/.config/i3/config"
+    show: true

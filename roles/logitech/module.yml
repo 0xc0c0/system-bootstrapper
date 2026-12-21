@@ -1,0 +1,28 @@
+title: Logitech devices
+description: Solaar and/or OpenLogi for Logitech mice and keyboards.
+kind: optional
+order: 120
+detect:
+  command: lsusb | grep -qi logitech
+  reason: Logitech USB device attached
+questions:
+  - var: logitech_tool
+    prompt: Which Logitech tool?
+    type: choice
+    choices:
+      - {value: solaar, label: "Solaar (from Debian)"}
+      - {value: openlogi, label: "OpenLogi (signed release from GitHub)"}
+      - {value: both, label: "Both"}
+    default: solaar
+    default_cmd: |
+      s=$(command -v solaar); o=$(command -v openlogi)
+      if [ -n "$s" ] && [ -n "$o" ]; then echo both; elif [ -n "$o" ]; then echo openlogi; fi
+checks:
+  - name: Solaar is installed
+    command: command -v solaar
+    when: {logitech_tool: [solaar, both]}
+    hint: "Run: sb apply -m logitech"
+  - name: OpenLogi is installed and its agent is enabled
+    command: command -v openlogi && systemctl --user is-enabled openlogi-agent.service
+    when: {logitech_tool: [openlogi, both]}
+    hint: "Run: sb apply -m logitech"

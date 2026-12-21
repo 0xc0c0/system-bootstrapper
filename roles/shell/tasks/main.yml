@@ -1,0 +1,52 @@
+---
+- name: Install zsh and prompt helpers
+  ansible.builtin.apt:
+    name: "{{ shell_packages }}"
+    state: present
+  become: true
+  when: sb_live
+
+# update: false means an existing checkout is left exactly as it is.
+- name: Install oh-my-zsh
+  ansible.builtin.git:
+    repo: "{{ shell_omz_repo }}"
+    dest: "{{ sb_home }}/.oh-my-zsh"
+    depth: 1
+    update: false
+
+- name: Install the powerlevel10k theme
+  ansible.builtin.git:
+    repo: "{{ shell_p10k_repo }}"
+    dest: "{{ sb_home }}/.oh-my-zsh/custom/themes/powerlevel10k"
+    depth: 1
+    update: false
+
+- name: Install the zsh-syntax-highlighting plugin
+  ansible.builtin.git:
+    repo: "{{ shell_highlight_repo }}"
+    dest: "{{ sb_home }}/.oh-my-zsh/custom/plugins/zsh-syntax-highlighting"
+    depth: 1
+    update: false
+
+# zsh does not read ~/.profile, which is where Debian adds ~/.local/bin for bash.
+- name: Put ~/.local/bin on PATH for login zsh sessions
+  ansible.builtin.blockinfile:
+    path: "{{ sb_home }}/.zprofile"
+    create: true
+    mode: "0644"
+    marker: "# {mark} system-bootstrapper: ~/.local/bin on PATH"
+    block: |
+      case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) export PATH="$HOME/.local/bin:$PATH" ;;
+      esac
+
+- name: Make zsh the login shell
+  ansible.builtin.user:
+    name: "{{ sb_user }}"
+    shell: /usr/bin/zsh
+  become: true
+  when:
+    - sb_live
+    - shell_set_default | bool
+    - (ansible_facts['user_shell'] | default('') | basename) != 'zsh'

@@ -1,0 +1,6 @@
+---
+nvidia_packages:
+  - nvidia-driver
+  - firmware-misc-nonfree
+  - mokutil
+nvidia_kernel_param: nvidia-drm.modeset=1

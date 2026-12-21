@@ -1,0 +1,48 @@
+---
+# Entry playbook. `sb` runs it, passing the module list and this machine's answers.
+# By hand:  ansible-playbook site.yml -e '{"sb_modules": ["base"]}' --ask-become-pass
+- name: Configure this machine
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  gather_subset:
+    - "!all"
+  vars:
+    sb_modules: []
+    # A scratch directory to use in place of / (tests). Empty means the real system.
+    sb_root: ""
+    sb_live: "{{ sb_root | length == 0 }}"
+    sb_user: "{{ ansible_facts['user_id'] }}"
+    sb_home: "{{ ansible_facts['env']['HOME'] }}"
+    sb_failed_modules: []
+  tasks:
+    - name: Refuse to run as root
+      ansible.builtin.assert:
+        that: ansible_facts['user_id'] != 'root'
+        fail_msg: Run sb as your normal user. It uses sudo for the tasks that need root.
+        quiet: true
+
+    - name: Require Debian 13 (trixie)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Debian'
+          - ansible_facts['distribution_major_version'] == '13'
+        fail_msg: >-
+          This is {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+          The modules are written for Debian 13 (trixie).
+        quiet: true
+
+    - name: Apply each module
+      ansible.builtin.include_tasks: tasks/module.yml
+      loop: "{{ sb_modules }}"
+      loop_control:
+        loop_var: sb_module
+
+    - name: Finish
+      ansible.builtin.set_fact:
+        sb_current_module: ""
+
+    - name: Report modules that did not finish
+      ansible.builtin.fail:
+        msg: "These modules did not finish: {{ sb_failed_modules | join(', ') }}"
+      when: sb_failed_modules | length > 0

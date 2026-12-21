@@ -1,0 +1,41 @@
+---
+- name: Install Claude Code
+  ansible.builtin.shell:
+    cmd: set -o pipefail && curl -fsSL https://claude.ai/install.sh | bash
+    executable: /bin/bash
+    creates: "{{ sb_home }}/.local/bin/claude"
+  when: sb_live
+
+- name: Create the workspace directory
+  ansible.builtin.file:
+    path: "{{ claude_workspace_dir }}"
+    state: directory
+
+# An existing checkout may be one you develop in, so it is never updated from here.
+- name: Fetch claude-multi-manage
+  ansible.builtin.git:
+    repo: "{{ claude_cmm_repo }}"
+    dest: "{{ claude_cmm_dir }}"
+    update: false
+
+- name: Install cmm into ~/.local/bin
+  ansible.builtin.command:
+    cmd: "{{ claude_cmm_dir }}/cmm install"
+    creates: "{{ sb_home }}/.local/bin/cmm"
+
+- name: See whether cmm's maintenance timer is installed
+  ansible.builtin.command: systemctl --user is-enabled cmm-maintain.timer
+  register: claude_cmm_timer
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - sb_live
+    - claude_cmm_maintain | bool
+
+- name: Install cmm's background maintenance timer
+  ansible.builtin.command: "{{ sb_home }}/.local/bin/cmm maintain --install"
+  when:
+    - sb_live
+    - claude_cmm_maintain | bool
+    - claude_cmm_timer.rc != 0

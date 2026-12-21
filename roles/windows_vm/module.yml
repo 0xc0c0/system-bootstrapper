@@ -1,0 +1,80 @@
+title: Windows 11 virtual machine
+description: Defines a Windows 11 VM (UEFI Secure Boot, TPM 2.0, virtio) and can install Windows unattended.
+kind: optional
+order: 140
+requires: [virtualization]
+questions:
+  - var: windows_vm_name
+    prompt: Name for the virtual machine
+    type: text
+    default: win11
+    required: true
+  - var: windows_vm_iso
+    prompt: Path to the Windows 11 installer ISO (empty if you have not downloaded it yet)
+    type: path
+    default: ""
+    default_cmd: ls -t "$HOME"/Downloads/Win11*.iso 2>/dev/null | head -n 1
+    help: "Get it from https://www.microsoft.com/software-download/windows11 in a browser; Microsoft offers no scriptable download."
+  - var: windows_vm_cpus
+    prompt: Virtual CPUs
+    type: int
+    default: 8
+  - var: windows_vm_memory_gb
+    prompt: Memory in GB
+    type: int
+    default: 16
+  - var: windows_vm_disk_gb
+    prompt: Disk size in GB (the file grows on demand)
+    type: int
+    default: 128
+  - var: windows_vm_install
+    prompt: How should Windows be installed?
+    type: choice
+    choices:
+      - {value: unattended, label: "Unattended: an answer file installs Windows hands-off"}
+      - {value: attended, label: "Attended: the VM is defined and you click through Windows Setup"}
+    default: unattended
+  - var: windows_vm_edition
+    prompt: Windows edition to install
+    type: choice
+    when: {windows_vm_install: unattended}
+    choices:
+      - {value: pro, label: "Windows 11 Pro"}
+      - {value: home, label: "Windows 11 Home"}
+      - {value: ask, label: "Let Windows Setup ask (needed for Enterprise or Education media)"}
+    default: pro
+  - var: windows_vm_user
+    prompt: Windows account name
+    type: text
+    default_cmd: id -un
+    when: {windows_vm_install: unattended}
+    required: true
+  - var: windows_vm_password
+    prompt: First password for that Windows account
+    type: password
+    when: {windows_vm_install: unattended}
+    required: true
+    help: "Kept in this machine's answers file and on the VM's answer-file ISO. Change it in Windows after the first login."
+checks:
+  - name: Windows installer ISO is in place
+    command: |
+      test -f /var/lib/libvirt/images/sb-{{ windows_vm_name }}-windows.iso || test -f {{ windows_vm_iso|q }} \
+        || { echo "no ISO at '{{ windows_vm_iso }}'"; exit 1; }
+    show: true
+    hint: "Download the ISO, then: sb apply --reconfigure -m windows_vm"
+  - name: VM {{ windows_vm_name }} is defined
+    command: virsh --connect qemu:///system dominfo {{ windows_vm_name|q }}
+    only_if: id -nG | grep -qw libvirt
+    hint: "Run: sb apply -m windows_vm"
+  - name: VM {{ windows_vm_name }} state
+    command: virsh --connect qemu:///system domstate {{ windows_vm_name|q }}
+    only_if: id -nG | grep -qw libvirt
+    warn: true
+    show: true
+message: |
+  Windows VM "{{ windows_vm_name }}": open its screen with virt-manager, or
+    virt-viewer --connect qemu:///system {{ windows_vm_name }}
+  Before your next login, run those as: sg libvirt -c "<command>"
+  Unattended installs take 15 to 30 minutes and reboot a few times. An attended
+  VM is defined but not started: start it, then press a key at "Press any key
+  to boot from CD or DVD". The virtio drivers are on the second CD drive.

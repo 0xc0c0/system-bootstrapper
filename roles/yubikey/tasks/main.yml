@@ -1,0 +1,29 @@
+---
+- name: Install smart-card and YubiKey tools
+  ansible.builtin.apt:
+    name: "{{ yubikey_packages }}"
+    state: present
+  become: true
+  when: sb_live
+
+- name: Start the smart-card daemon on demand
+  ansible.builtin.systemd_service:
+    name: pcscd.socket
+    enabled: true
+    state: started
+  become: true
+  when: sb_live
+
+- name: Create the GnuPG home
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.gnupg"
+    state: directory
+    mode: "0700"
+
+# The dotfiles' .zshrc already points SSH_AUTH_SOCK at gpg-agent when ~/.gnupg exists.
+- name: Let gpg-agent serve SSH keys
+  ansible.builtin.lineinfile:
+    path: "{{ sb_home }}/.gnupg/gpg-agent.conf"
+    line: enable-ssh-support
+    create: true
+    mode: "0600"

@@ -1,0 +1,166 @@
+# system-bootstrapper
+
+Cold-configures my Debian 13 (trixie) machines, and checks later that they still
+match. One command takes a fresh install to a working desktop: i3 and KDE Plasma 6,
+no surprise sleep, zsh and dotfiles, Terminator, git with `gh` and `glab`, Claude
+Code with `cmm`, and whichever optional modules the machine needs.
+
+It is personal tooling: the defaults are mine. It is Debian 13 only, on purpose.
+
+## Start
+
+On a machine that does not have this repository yet:
+
+```sh
+bash -c "$(wget -qO- https://raw.githubusercontent.com/0xc0c0/system-bootstrapper/main/bootstrap.sh)"
+```
+
+From a checkout:
+
+```sh
+./bootstrap.sh          # first time: installs prerequisites, then configures the machine
+./sb                    # any time after that
+```
+
+Run it as your normal user. It asks for your sudo password when it reaches the
+tasks that need root. Running it again is always safe.
+
+## How it works
+
+| Stage | What | Why it is separate |
+|---|---|---|
+| `bootstrap.sh` | Checks for Debian 13, installs `git`, `ansible` and a prompt library with apt, clones the repo if needed | Has to run on a bare system, so it is plain bash |
+| `sb` | Picks modules, asks questions, saves the answers, runs Ansible, runs sign-ins, prints checks | Python, standard library plus PyYAML and questionary |
+| `site.yml` + `roles/` | Does the actual configuration, one Ansible role per module | Ansible converges: a second run changes nothing |
+
+Three kinds of work, each handled the way that fits it:
+
+- **State Ansible can converge** (packages, files, services, settings) is an ordinary
+  idempotent task.
+- **One-time installers** (dotfiles checkout, Claude Code, a VM) run only when their
+  result is absent, and are never repeated over something that exists.
+- **Things only you can do** (`gh auth login`, `glab auth login`) are offered as
+  hands-on steps after Ansible finishes, and skipped once they are done.
+
+Everything else is covered by **checks**: read-only commands each module declares,
+printed as a pass/fail report at the end of every run and on demand.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `sb` or `sb apply` | Configure this machine. Asks only what it does not know yet |
+| `sb plan` | Dry run: show what `apply` would change, with file diffs |
+| `sb check` | Read-only health report. No sudo. Exit code 1 if a check fails |
+| `sb check --sudo` | The same, including checks that read root-only data |
+| `sb list` | Modules and whether each is on for this machine |
+| `sb config` | Show this machine's saved answers (`--edit` opens them) |
+| `sb new-module NAME` | Create the skeleton of a new module |
+| `sb update` | Pull the latest version of this repository |
+
+Useful options for `apply` and `plan`: `-m NAME` runs one module and what it
+requires, `--skip NAME` leaves one out, `--reconfigure` asks every question again,
+`--yes` asks nothing, `-v` shows more Ansible output.
+
+## Modules
+
+Core modules always run. Optional modules are offered in a menu, preselected when
+the machine looks like it needs them.
+
+| Module | Kind | What it configures |
+|---|---|---|
+| `base` | core | apt components (contrib, non-free, non-free-firmware), upgrades, everyday tools, optional apt IPv4-only workaround |
+| `shell` | core | zsh, oh-my-zsh, powerlevel10k, zsh-syntax-highlighting, `~/.local/bin` on PATH |
+| `dotfiles` | core | Clones the dotfiles repo to `~/.dotfiles` and checks it out over `$HOME`, backing up files that differ |
+| `desktop_i3` | core | i3 and session tools; adds one `include` line so fragments in `~/.config/i3/config.d/` load |
+| `desktop_kde` | core | KDE Plasma 6 and SDDM when not already installed |
+| `power` | core | Masks suspend and hibernate, and sets the idle policy for displays in i3 and Plasma |
+| `terminator` | core | Terminator as the default terminal, config seeded once |
+| `git` | core | git identity, `gh` and `glab` installed and signed in |
+| `claude` | core | Claude Code, `cmm`, and cmm's maintenance timer |
+| `firefox` | optional | Firefox ESR policy that installs Bitwarden |
+| `nvidia` | optional | Proprietary NVIDIA driver, `nvidia-drm.modeset=1` |
+| `kernel_params` | optional | Extra kernel parameters through GRUB (suggests `processor.max_cstate=1` on AMD Zen) |
+| `hardware_health` | optional | rasdaemon, smartmontools, lm-sensors, nvme-cli, memtest86+ |
+| `logitech` | optional | Solaar and/or OpenLogi |
+| `virtualization` | optional | QEMU/KVM, libvirt, virt-manager, OVMF, swtpm |
+| `windows_vm` | optional | A Windows 11 VM with Secure Boot and TPM 2.0, installed unattended or attended |
+| `yubikey` | optional | Smart-card tooling and gpg-agent as the SSH agent |
+
+## Answers
+
+Answers for a machine live in `~/.config/system-bootstrapper/host.yml`, outside this
+repository, because the repository is public and answers can be private (hostnames,
+e-mail addresses, a VM's first password). The file is readable only by you. Delete a
+line to be asked again, or run `sb apply --reconfigure`.
+
+## Notes on some modules
+
+**power.** Suspend and hibernate are blocked at the systemd level, so no desktop can
+trigger them. The idle policy is one of `blank-lock`, `blank` or `always-on`. In i3 it
+is applied by `~/.local/bin/sb-i3-power`, which i3 runs at start; in Plasma it is
+written to `powerdevilrc` and `kscreenlockerrc`.
+
+**desktop_i3.** Your own `~/.config/i3/config` stays yours (it comes from the
+dotfiles). The only edit is one appended line, `include ~/.config/i3/config.d/*.conf`.
+Commit that line to your dotfiles so new machines get it from there.
+
+**nvidia.** With Secure Boot on, the driver's kernel module has to be signed with a
+machine owner key before it will load. That enrollment needs you at the firmware
+prompt, so it is not automated; `sb check` tells you when it is the problem.
+
+**windows_vm.** Download the Windows 11 ISO yourself first; Microsoft offers no
+scriptable download. The VM is created once and never modified after that. The
+unattended install uses a generic installation key to select the edition, which does
+not activate Windows. If Setup cannot see the disk, set `windows_vm_disk_bus: sata`
+in your answers file, delete the VM, and apply again. When Windows is running, change
+the account password and eject the three CD images.
+
+## Adding a module
+
+```sh
+./sb new-module my_thing
+```
+
+A module is an Ansible role with a `module.yml` beside it:
+
+```
+roles/my_thing/
+  module.yml          what sb needs: title, kind, questions, checks, hands-on steps
+  tasks/main.yml      the Ansible tasks
+  defaults/main.yml   a default for every variable, including every question
+```
+
+`module.yml` keys: `title`, `description`, `kind` (`core` or `optional`), `order`
+(lower runs first), `root` (does it need sudo), `default` and `detect` (preselection
+for optional modules), `requires` (other modules), `questions`, `steps`, `checks`,
+`message` (printed after an apply). The existing modules are the reference.
+
+Conventions the tests enforce:
+
+- Tasks run as your user; add `become: true` for root.
+- Prefix system paths with `{{ sb_root }}`, and guard anything that cannot run against
+  a scratch root (packages, services, users, live-session commands) with
+  `when: sb_live`. That is what makes the scratch test below possible.
+- Question variables start with the module's name and have a role default.
+
+## Testing
+
+```sh
+python3 -m unittest discover -s tests   # static checks; needs only Python and PyYAML
+tests/scratch-run.sh                    # applies every module to a scratch root and
+                                        # home, twice; the second pass must change nothing
+```
+
+The scratch run needs Ansible but no sudo, and touches nothing real.
+
+## Layout
+
+```
+bootstrap.sh            stage 0
+sb, sblib/              the command-line tool
+site.yml, tasks/        the playbook
+roles/<module>/         one module each; roles/common/ holds shared task files
+plugins/callback/       reports task results back to sb
+tests/                  static tests and the scratch run
+```

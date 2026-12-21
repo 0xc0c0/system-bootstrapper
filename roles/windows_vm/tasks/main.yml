@@ -1,0 +1,147 @@
+---
+- name: Look for an existing VM
+  ansible.builtin.command:
+    argv: [virsh, --connect, "qemu:///system", dominfo, "{{ windows_vm_name }}"]
+  become: true
+  register: windows_vm_dom
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: sb_live
+
+- name: Look for the Windows installer ISO
+  ansible.builtin.stat:
+    path: "{{ windows_vm_iso }}"
+    get_checksum: false
+  register: windows_vm_iso_stat
+  when: windows_vm_iso | length > 0
+
+- name: Work out what is left to do
+  ansible.builtin.set_fact:
+    windows_vm_exists: "{{ sb_live and (windows_vm_dom.rc | default(1)) == 0 }}"
+    windows_vm_have_iso: "{{ (windows_vm_iso_stat.stat | default({})).exists | default(false) }}"
+
+- name: Explain that the Windows ISO is missing
+  ansible.builtin.debug:
+    msg: >-
+      No Windows installer ISO at '{{ windows_vm_iso }}', so no VM was created.
+      Download one from https://www.microsoft.com/software-download/windows11
+      and run: sb apply --reconfigure -m windows_vm
+  when:
+    - not windows_vm_exists
+    - not windows_vm_have_iso
+
+# Everything below happens once. A VM that already exists is never touched again.
+- name: Build the Windows VM
+  when:
+    - not windows_vm_exists
+    - windows_vm_have_iso
+  block:
+    - name: Create the VM's working directory
+      ansible.builtin.file:
+        path: "{{ sb_root }}{{ windows_vm_work_dir }}"
+        state: directory
+        mode: "0700"
+      become: true
+
+    # libvirt cannot read from a private home directory, so the ISO gets its own copy.
+    - name: Copy the Windows ISO to libvirt's image directory
+      ansible.builtin.command:
+        argv: [install, -m, "0644", "{{ windows_vm_iso }}", "{{ windows_vm_iso_dest }}"]
+        creates: "{{ windows_vm_iso_dest }}"
+      become: true
+      when: sb_live
+
+    - name: Download the virtio driver ISO
+      ansible.builtin.get_url:
+        url: "{{ windows_vm_virtio_url }}"
+        dest: "{{ windows_vm_virtio_iso }}"
+        mode: "0644"
+        force: false
+      become: true
+      when: sb_live
+
+    - name: Write the Windows answer file
+      ansible.builtin.template:
+        src: autounattend.xml.j2
+        dest: "{{ sb_root }}{{ windows_vm_work_dir }}/autounattend.xml"
+        mode: "0600"
+      become: true
+      no_log: true
+      diff: false
+      when: windows_vm_unattended
+
+    - name: Install the ISO authoring tool
+      ansible.builtin.apt:
+        name: xorriso
+        state: present
+      become: true
+      when:
+        - sb_live
+        - windows_vm_unattended
+
+    # Windows Setup looks for autounattend.xml in the root of every removable drive.
+    - name: Pack the answer file into an ISO
+      ansible.builtin.command:
+        argv:
+          - xorriso
+          - -as
+          - mkisofs
+          - -quiet
+          - -J
+          - -r
+          - -V
+          - SBUNATTEND
+          - -o
+          - "{{ windows_vm_unattend_iso }}"
+          - "{{ windows_vm_work_dir }}/autounattend.xml"
+      become: true
+      when:
+        - sb_live
+        - windows_vm_unattended
+
+    - name: Create the virtual disk
+      ansible.builtin.command:
+        argv: [qemu-img, create, -f, qcow2, "{{ windows_vm_disk }}", "{{ windows_vm_disk_gb | int }}G"]
+        creates: "{{ windows_vm_disk }}"
+      become: true
+      when: sb_live
+
+    - name: Generate the VM definition
+      ansible.builtin.command:
+        argv: "{{ windows_vm_argv }}"
+      become: true
+      register: windows_vm_xml
+      changed_when: false
+      when: sb_live
+
+    - name: Save the VM definition
+      ansible.builtin.copy:
+        content: "{{ windows_vm_xml.stdout }}\n"
+        dest: "{{ windows_vm_work_dir }}/domain.xml"
+        mode: "0600"
+      become: true
+      when:
+        - sb_live
+        - not ansible_check_mode
+
+    - name: Define the VM
+      ansible.builtin.command:
+        argv: [virsh, --connect, "qemu:///system", define, "{{ windows_vm_work_dir }}/domain.xml"]
+      become: true
+      when: sb_live
+
+    # The DVD only boots when a key is pressed at its prompt, so keys are sent for a
+    # short while. After Setup's first reboot the disk boots and nothing is pressed.
+    - name: Start the unattended Windows install
+      ansible.builtin.shell: |
+        virsh --connect qemu:///system start {{ windows_vm_name | quote }}
+        for _ in $(seq 1 {{ windows_vm_boot_key_seconds | int }}); do
+          virsh --connect qemu:///system send-key {{ windows_vm_name | quote }} KEY_ENTER >/dev/null 2>&1 || true
+          sleep 1
+        done
+      become: true
+      changed_when: true
+      when:
+        - sb_live
+        - windows_vm_unattended

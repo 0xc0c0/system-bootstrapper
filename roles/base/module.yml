@@ -1,0 +1,46 @@
+title: Base system
+description: apt sources with contrib and non-free, upgrades, and everyday command-line tools.
+kind: core
+order: 10
+questions:
+  - var: base_upgrade
+    prompt: Run a full apt upgrade on every apply?
+    type: bool
+    default: true
+  - var: base_apt_force_ipv4
+    prompt: Force apt to use IPv4? (workaround for networks with broken IPv6)
+    type: bool
+    default: false
+    default_cmd: test -f /etc/apt/apt.conf.d/99force-ipv4 && echo true
+  - var: base_extra_packages
+    prompt: Extra apt packages to install (space separated, may be empty)
+    type: text
+    default: ""
+checks:
+  - name: apt sources offer contrib, non-free and non-free-firmware
+    command: |
+      policy=$(apt-cache policy)
+      for c in contrib non-free non-free-firmware; do
+        echo "$policy" | grep -q "c=$c," || { echo "missing component: $c"; exit 1; }
+      done
+    show: true
+    hint: "Run: sb apply -m base"
+  - name: Everyday tools are installed
+    command: |
+      for p in git curl wget vim rsync tmux htop jq build-essential; do
+        dpkg -s "$p" >/dev/null 2>&1 || { echo "missing: $p"; exit 1; }
+      done
+    show: true
+  - name: Running the newest installed kernel
+    command: |
+      newest=$(ls /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1)
+      [ "$(uname -r)" = "$newest" ] || { echo "running $(uname -r), installed $newest"; exit 1; }
+    warn: true
+    show: true
+    hint: Reboot to start the newer kernel.
+  - name: No failed systemd units
+    command: |
+      failed=$(systemctl --failed --no-legend --plain | awk '{print $1}' | xargs)
+      [ -z "$failed" ] || { echo "$failed"; exit 1; }
+    warn: true
+    show: true
