@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import textwrap
 from pathlib import Path
 
 from . import ui
@@ -87,13 +88,18 @@ def run_playbook(
 
 
 def summarize(report: list[dict]) -> dict[str, dict]:
-    """Per module: counts, the names of tasks that changed something, and failures."""
+    """Per module: counts, the tasks that changed something, failures, and notes.
+
+    A note is the message of a debug task: what a module wants you to know, such as
+    a missing installer ISO, or a step that a dry run could not preview.
+    """
     summary: dict[str, dict] = {}
     for record in report:
         module = record.get("module") or "(playbook)"
-        row = summary.setdefault(
-            module, {"ok": 0, "changed": 0, "failed": 0, "skipped": 0, "changes": [], "failures": []}
-        )
+        row = summary.setdefault(module, {
+            "ok": 0, "changed": 0, "failed": 0, "skipped": 0,
+            "changes": [], "failures": [], "notes": [],
+        })
         status = record.get("status")
         if status not in ("ok", "changed", "failed", "skipped"):
             continue
@@ -102,6 +108,10 @@ def summarize(report: list[dict]) -> dict[str, dict]:
             row["changes"].append(record.get("task", "?"))
         elif status == "failed":
             row["failures"].append((record.get("task", "?"), record.get("msg", "")))
+        elif status == "ok" and str(record.get("action", "")).endswith("debug"):
+            text = str(record.get("msg", "")).strip()
+            if text:
+                row["notes"].append(text)
     return summary
 
 
@@ -114,6 +124,8 @@ def print_summary(summary: dict[str, dict], dry_run: bool) -> None:
             mark = ui.style("✗", "red")
         elif row["changed"]:
             mark = ui.style("▸", "cyan")
+        elif row["notes"]:
+            mark = ui.style("·", "blue")
         else:
             mark = ui.style("✓", "green")
         rows.append([f"{mark} {module}", str(row["ok"]), str(row["changed"]), str(row["failed"])])
@@ -131,3 +143,16 @@ def print_summary(summary: dict[str, dict], dry_run: bool) -> None:
         ui.plain("  " + ui.style("Failed:", "bold"))
         for module, task, message in failed:
             ui.line("fail", f"{module}: {task}", first_line(message, 100))
+    notes = [(m, text) for m, row in summary.items() for text in row["notes"]]
+    if notes:
+        print()
+        ui.plain("  " + ui.style("Notes:", "bold"))
+        for module, text in notes:
+            paragraphs = text.splitlines()
+            paragraphs[0] = f"{module}: {paragraphs[0]}"
+            lines = []
+            for paragraph in paragraphs:
+                lines += textwrap.wrap(paragraph, max(40, ui.width() - 6)) or [""]
+            ui.line("info", lines[0])
+            for more in lines[1:]:
+                ui.plain("    " + more)

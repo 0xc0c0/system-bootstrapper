@@ -72,30 +72,32 @@
 
 # --- i3 (X11): idle policy applied by a small script at session start -----------------
 
-- name: Create the directories for the i3 idle policy
+- name: Create ~/.local/bin
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ sb_home }}/.local/bin"
     state: directory
-    mode: "0755"
-  loop:
-    - "{{ sb_home }}/.local/bin"
-    - "{{ sb_home }}/.config/i3/config.d"
-  register: power_i3_dirs
+  register: power_bin_dir
 
 - name: Install the i3 idle-policy script
   ansible.builtin.template:
     src: sb-i3-power.j2
     dest: "{{ sb_home }}/.local/bin/sb-i3-power"
     mode: "0755"
-  when: not (ansible_check_mode and power_i3_dirs is changed)
+  when: not (ansible_check_mode and power_bin_dir is changed)
   notify: Apply the idle policy to this X session
+
+- name: Create the i3 config.d directory
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config/i3/config.d"
+    state: directory
+  register: power_i3_dir
 
 - name: Run the idle-policy script from i3
   ansible.builtin.copy:
     src: 10-power.conf
     dest: "{{ sb_home }}/.config/i3/config.d/10-power.conf"
     mode: "0644"
-  when: not (ansible_check_mode and power_i3_dirs is changed)
+  when: not (ansible_check_mode and power_i3_dir is changed)
 
 # --- Plasma 6: the same policy in its own settings files ------------------------------
 # KDE writes nested groups as [AC][Display]; ini_file adds the outer brackets itself.

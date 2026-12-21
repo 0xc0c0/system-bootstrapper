@@ -4,15 +4,19 @@
     name: "{{ virtualization_packages }}"
     state: present
   become: true
+  register: virtualization_install
   when: sb_live
 
+# The groups and the service come with the packages, which a dry run only simulates.
 - name: Let your user manage virtual machines
   ansible.builtin.user:
     name: "{{ sb_user }}"
     groups: "{{ virtualization_groups }}"
     append: true
   become: true
-  when: sb_live
+  when:
+    - sb_live
+    - not (ansible_check_mode and virtualization_install is changed)
 
 - name: Run libvirt now and at boot
   ansible.builtin.systemd_service:
@@ -20,7 +24,9 @@
     enabled: true
     state: started
   become: true
-  when: sb_live
+  when:
+    - sb_live
+    - not (ansible_check_mode and virtualization_install is changed)
 
 # Debian ships the default NAT network defined but neither started nor set to autostart.
 - name: Read the state of libvirt's default network

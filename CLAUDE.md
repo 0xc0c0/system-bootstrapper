@@ -23,6 +23,10 @@ the user-facing description; this file is what to know before changing the code.
 - `roles/<name>/`: one module. `module.yml` is read by `sb` only; Ansible ignores it.
   `roles/common/` has shared task files and no `module.yml`, so it is not a module.
 - `plugins/callback/sb_report.py`: writes task results to a file `sb` reads.
+- Handlers run at the end of their own module (`tasks/module.yml` flushes them), also
+  when the module failed, so a changed file is never left without its follow-up.
+- To tell the user something from a role, use `ansible.builtin.debug`. `sb` lists
+  those messages as notes under the results, where they are not lost in the stream.
 
 ## Conventions the tests enforce
 
@@ -34,6 +38,10 @@ the user-facing description; this file is what to know before changing the code.
 - Question variables are named `<module>_...` and have a default in `defaults/main.yml`.
 - `when:` conditions must evaluate to real booleans (ansible-core 2.19 rejects
   strings): write `x | bool`, `x | length > 0`, never a bare string variable.
+- A dry run (`sb plan`) must not fail on a fresh machine. A task that needs what an
+  earlier task of the same run creates (a directory, or a package's service unit, group
+  or binary) is skipped while that is still pending: register the earlier task and add
+  `not (ansible_check_mode and <it> is changed)`.
 - User paths use `{{ sb_home }}`, never `~`, because `~` means root's home under `become`.
 
 ## Testing

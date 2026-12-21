@@ -295,7 +295,11 @@ def cmd_run(args, dry: bool) -> int:
 
     print()
     if code != 0:
-        ui.line("fail", "Ansible reported failures; the rest was still applied.", f"full log: {log_path()}")
+        outcome = (
+            "The dry run hit failures; nothing was changed." if dry
+            else "Ansible reported failures; the rest was still applied."
+        )
+        ui.line("fail", outcome, f"full log: {log_path()}")
         return 2
     if dry:
         ui.line("ok", "Dry run finished. Nothing was changed.")
@@ -436,6 +440,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # Ansible and the sign-in commands write to the same terminal or pipe. Flushing each
+    # line keeps sb's own output in order with theirs when it is piped into a file.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     if "--no-color" in argv:
         argv.remove("--no-color")
         ui.set_color(False)

@@ -4,6 +4,7 @@
     name: "{{ hardware_health_packages }}"
     state: present
   become: true
+  register: hardware_health_install
   when: sb_live
 
 - name: Record hardware errors with rasdaemon
@@ -12,4 +13,6 @@
     enabled: true
     state: started
   become: true
-  when: sb_live
+  when:
+    - sb_live
+    - not (ansible_check_mode and hardware_health_install is changed)

@@ -6,20 +6,23 @@
       - fonts-dejavu
     state: present
   become: true
+  register: terminator_install
   when: sb_live
 
+# A dry run only simulates the install, so there is no /usr/bin/terminator to point at yet.
 - name: Make Terminator the default terminal
   community.general.alternatives:
     name: x-terminal-emulator
     path: /usr/bin/terminator
   become: true
-  when: sb_live
+  when:
+    - sb_live
+    - not (ansible_check_mode and terminator_install is changed)
 
 - name: Create the Terminator config directory
   ansible.builtin.file:
     path: "{{ sb_home }}/.config/terminator"
     state: directory
-    mode: "0755"
   register: terminator_dir
 
 # Seeded once. Terminator rewrites this file from its preferences dialog, so later

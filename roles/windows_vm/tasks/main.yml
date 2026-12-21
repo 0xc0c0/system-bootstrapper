@@ -16,10 +16,20 @@
   register: windows_vm_iso_stat
   when: windows_vm_iso | length > 0
 
+- name: Look for libvirt's image directory
+  ansible.builtin.stat:
+    path: "{{ windows_vm_images }}"
+  register: windows_vm_images_dir
+  when: sb_live
+
 - name: Work out what is left to do
   ansible.builtin.set_fact:
     windows_vm_exists: "{{ sb_live and (windows_vm_dom.rc | default(1)) == 0 }}"
     windows_vm_have_iso: "{{ (windows_vm_iso_stat.stat | default({})).exists | default(false) }}"
+    # The build needs the hypervisor, which a dry run on a fresh machine only simulates.
+    windows_vm_can_preview: >-
+      {{ not (sb_live and ansible_check_mode)
+         or ((windows_vm_images_dir.stat | default({})).exists | default(false)) }}
 
 - name: Explain that the Windows ISO is missing
   ansible.builtin.debug:
@@ -31,11 +41,22 @@
     - not windows_vm_exists
     - not windows_vm_have_iso
 
+- name: Explain why the build is not previewed
+  ansible.builtin.debug:
+    msg: >-
+      The hypervisor is not installed yet, so this dry run cannot preview the VM build.
+      An apply installs it first and then builds the VM.
+  when:
+    - not windows_vm_exists
+    - windows_vm_have_iso
+    - not windows_vm_can_preview
+
 # Everything below happens once. A VM that already exists is never touched again.
 - name: Build the Windows VM
   when:
     - not windows_vm_exists
     - windows_vm_have_iso
+    - windows_vm_can_preview
   block:
     - name: Create the VM's working directory
       ansible.builtin.file:

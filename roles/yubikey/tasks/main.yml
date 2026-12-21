@@ -4,6 +4,7 @@
     name: "{{ yubikey_packages }}"
     state: present
   become: true
+  register: yubikey_install
   when: sb_live
 
 - name: Start the smart-card daemon on demand
@@ -12,7 +13,9 @@
     enabled: true
     state: started
   become: true
-  when: sb_live
+  when:
+    - sb_live
+    - not (ansible_check_mode and yubikey_install is changed)
 
 - name: Create the GnuPG home
   ansible.builtin.file:

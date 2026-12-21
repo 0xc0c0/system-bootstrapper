@@ -4,13 +4,13 @@
     name: "{{ desktop_i3_packages }}"
     state: present
   become: true
+  register: desktop_i3_install
   when: sb_live
 
 - name: Create the i3 config.d directory
   ansible.builtin.file:
     path: "{{ sb_home }}/.config/i3/config.d"
     state: directory
-    mode: "0755"
   register: desktop_i3_dir
 
 - name: Look for an i3 config
@@ -28,7 +28,7 @@
     mode: "0644"
   when:
     - not desktop_i3_config.stat.exists
-    - not (ansible_check_mode and desktop_i3_dir is changed)
+    - not (ansible_check_mode and (desktop_i3_dir is changed or desktop_i3_install is changed))
 
 # The one line this tool adds to your own config; everything else lives in config.d.
 - name: Load config.d fragments from the i3 config

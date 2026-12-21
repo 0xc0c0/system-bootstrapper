@@ -112,6 +112,25 @@ class RoleConventions(unittest.TestCase):
                 with self.subTest(path=str(path), task=task["name"]):
                     self.assertIn("sb_live", conditions)
 
+    def test_dry_runs_skip_what_a_pending_install_provides(self):
+        """A dry run only simulates package installs, so a service unit, a group or a
+        binary that comes with a package is not there yet for the tasks that follow."""
+        for path in sorted(REPO.glob("roles/*/tasks/main.yml")):
+            installs_packages = False
+            for task, conditions in walk(yaml.safe_load(path.read_text())):
+                action = next(iter(set(task) - TASK_KEYWORDS))
+                args = task[action] if isinstance(task[action], dict) else {}
+                if action == "ansible.builtin.apt":
+                    installs_packages = True
+                    continue
+                needs_package = (
+                    action in ("ansible.builtin.systemd_service", "community.general.alternatives")
+                    or (action == "ansible.builtin.user" and "groups" in args)
+                )
+                if installs_packages and needs_package:
+                    with self.subTest(path=str(path.relative_to(REPO)), task=task["name"]):
+                        self.assertIn("ansible_check_mode", conditions)
+
     def test_system_paths_honour_the_scratch_root(self):
         for path, task, conditions in role_tasks():
             action = next(iter(set(task) - TASK_KEYWORDS))

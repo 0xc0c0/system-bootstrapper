@@ -16,6 +16,8 @@ DOCUMENTATION = """
         SB_REPORT_FILE environment variable. Does nothing when it is unset.
       - The current module comes from the sb_current_module fact that
         tasks/module.yml sets before it includes each role.
+      - Each line has the keys module, task, action, status (ok, changed, failed or
+        skipped) and msg. sb shows the msg of a debug task as a note in its summary.
 """
 
 
@@ -62,11 +64,14 @@ class CallbackModule(CallbackBase):
                     message = item["msg"]
                     break
             message = message or body.get("stderr") or body.get("module_stderr") or ""
+        if isinstance(message, (list, tuple)):
+            message = "\n".join(str(item) for item in message)
         self._out.write(json.dumps({
             "module": module,
             "task": task.name or task.action,
+            "action": str(getattr(task, "resolved_action", None) or task.action or ""),
             "status": status,
-            "msg": str(message)[:500],
+            "msg": str(message)[:2000],
         }) + "\n")
 
     def v2_runner_on_ok(self, result):
