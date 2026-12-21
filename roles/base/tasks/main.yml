@@ -20,10 +20,11 @@
     path: "{{ sb_root }}/etc/apt/sources.list"
   register: base_sources_classic
 
+# Only Debian's own archives are touched; third-party lines keep their components.
 - name: Enable contrib and non-free in sources.list
   ansible.builtin.replace:
     path: "{{ sb_root }}/etc/apt/sources.list"
-    regexp: '^(deb(?:-src)?[ \t]+(?:\[[^\]]*\][ \t]+)?\S+[ \t]+\S+)[ \t]+main(?:[ \t]+(?:contrib|non-free-firmware|non-free))*[ \t]*$'
+    regexp: '^(deb(?:-src)?[ \t]+(?:\[[^\]]*\][ \t]+)?\S*debian\.org\S*[ \t]+\S+)[ \t]+main(?:[ \t]+(?:contrib|non-free-firmware|non-free))*[ \t]*$'
     replace: '\1 {{ base_apt_components }}'
   become: true
   register: base_sources_classic_edit

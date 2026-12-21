@@ -137,8 +137,11 @@ def choose_modules(all_modules, answers, prompter, args, reconfigure) -> list[Mo
     return selected
 
 
-def resolve_questions(modules, answers, prompter, reconfigure, strict=True) -> dict:
-    """A value for every question that applies: saved answer, the user's reply, or the default."""
+def resolve_questions(modules, answers, prompter, reconfigure, strict=True, ask_all=True) -> dict:
+    """A value for every question that applies: saved answer, the user's reply, or the default.
+
+    With ask_all off, a question that has a default is not asked.
+    """
     values: dict[str, object] = {}
     announced_section = False
     for module in modules:
@@ -156,7 +159,7 @@ def resolve_questions(modules, answers, prompter, reconfigure, strict=True) -> d
                 value = saved
             else:
                 default = saved if saved is not None else question.initial()
-                if prompter.interactive:
+                if prompter.interactive and (ask_all or default in (None, "")):
                     if not announced_section:
                         ui.section("Questions")
                         announced_section = True
@@ -177,6 +180,27 @@ def resolve_questions(modules, answers, prompter, reconfigure, strict=True) -> d
             values[question.var] = value
             answers.vars[question.var] = value
     return values
+
+
+def show_settings(selected: list[Module], values: dict) -> None:
+    rows = []
+    for module in selected:
+        label = module.name
+        for question in module.questions:
+            if question.var not in values:
+                continue
+            value = values[question.var]
+            if question.type == "password":
+                shown = "(hidden)"
+            elif isinstance(value, bool):
+                shown = "yes" if value else "no"
+            else:
+                shown = str(value) if value != "" else ui.style("(none)", "dim")
+            rows.append([ui.style(label, "bold"), question.var.removeprefix(module.name + "_"), shown])
+            label = ""
+    if rows:
+        ui.section("Settings")
+        ui.table(rows)
 
 
 def show_plan(selected: list[Module], dry: bool, sudo_note: str) -> None:
@@ -213,8 +237,17 @@ def cmd_run(args, dry: bool) -> int:
     selected = choose_modules(all_modules, answers, prompter, args, reconfigure)
     if not selected:
         raise UserError("nothing to do: no modules selected")
-    values = resolve_questions(selected, answers, prompter, reconfigure)
+    ask_all = True
+    if prompter.interactive and not answers.existed and not reconfigure:
+        ask_all = prompter.select(
+            "How much do you want to be asked?",
+            [("Every setting, with its default filled in", True),
+             ("Only settings that have no default", False)],
+            True,
+        )
+    values = resolve_questions(selected, answers, prompter, reconfigure, ask_all=ask_all)
     answers.save()
+    show_settings(selected, values)
 
     needs_root = any(m.root for m in selected)
     no_sudo = bool(getattr(args, "no_sudo", False))

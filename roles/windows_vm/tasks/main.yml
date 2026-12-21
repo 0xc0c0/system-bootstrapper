@@ -43,6 +43,7 @@
         state: directory
         mode: "0700"
       become: true
+      register: windows_vm_dir
 
     # libvirt cannot read from a private home directory, so the ISO gets its own copy.
     - name: Copy the Windows ISO to libvirt's image directory
@@ -69,7 +70,9 @@
       become: true
       no_log: true
       diff: false
-      when: windows_vm_unattended
+      when:
+        - windows_vm_unattended
+        - not (ansible_check_mode and windows_vm_dir is changed)
 
     - name: Install the ISO authoring tool
       ansible.builtin.apt:
@@ -136,7 +139,7 @@
     - name: Start the unattended Windows install
       ansible.builtin.shell: |
         virsh --connect qemu:///system start {{ windows_vm_name | quote }}
-        for _ in $(seq 1 {{ windows_vm_boot_key_seconds | int }}); do
+        for i in $(seq 1 {{ windows_vm_boot_key_seconds | int }}); do
           virsh --connect qemu:///system send-key {{ windows_vm_name | quote }} KEY_ENTER >/dev/null 2>&1 || true
           sleep 1
         done

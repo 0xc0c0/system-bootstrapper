@@ -46,11 +46,11 @@
   become: true
   when:
     - sb_live
-    - virtualization_net.rc != 0 or virtualization_net.stdout is not search('Autostart:\s+yes')
+    - virtualization_net.rc != 0 or virtualization_net.stdout is not search('Autostart:[ ]+yes')
 
 - name: Start libvirt's default network now
   ansible.builtin.command: virsh --connect qemu:///system net-start default
   become: true
   when:
     - sb_live
-    - virtualization_net.rc != 0 or virtualization_net.stdout is not search('Active:\s+yes')
+    - virtualization_net.rc != 0 or virtualization_net.stdout is not search('Active:[ ]+yes')

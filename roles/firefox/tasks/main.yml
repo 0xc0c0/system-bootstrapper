@@ -12,6 +12,7 @@
     state: directory
     mode: "0755"
   become: true
+  register: firefox_policy_dir
 
 - name: Install the Firefox policy
   ansible.builtin.template:
@@ -19,3 +20,4 @@
     dest: "{{ sb_root }}/etc/firefox/policies/policies.json"
     mode: "0644"
   become: true
+  when: not (ansible_check_mode and firefox_policy_dir is changed)

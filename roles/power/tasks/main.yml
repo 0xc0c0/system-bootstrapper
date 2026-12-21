@@ -18,8 +18,11 @@
     - sleep.conf.d
     - logind.conf.d
   become: true
+  register: power_dropin_dirs
   when: power_block_sleep | bool
 
+# In a dry run a file cannot be previewed inside a directory that does not exist yet,
+# so such tasks are skipped when the directory itself is still to be created.
 - name: Tell systemd to refuse suspend and hibernate
   ansible.builtin.copy:
     dest: "{{ sb_root }}/etc/systemd/sleep.conf.d/50-sb-power.conf"
@@ -32,7 +35,9 @@
       AllowHybridSleep=no
     mode: "0644"
   become: true
-  when: power_block_sleep | bool
+  when:
+    - power_block_sleep | bool
+    - not (ansible_check_mode and power_dropin_dirs is changed)
 
 # A closed lid locks the session instead of sleeping; the sleep keys do nothing.
 - name: Tell logind to ignore the sleep keys
@@ -49,7 +54,9 @@
       IdleAction=ignore
     mode: "0644"
   become: true
-  when: power_block_sleep | bool
+  when:
+    - power_block_sleep | bool
+    - not (ansible_check_mode and power_dropin_dirs is changed)
   notify: Reload logind
 
 - name: Remove the sleep-blocking drop-ins
@@ -73,12 +80,14 @@
   loop:
     - "{{ sb_home }}/.local/bin"
     - "{{ sb_home }}/.config/i3/config.d"
+  register: power_i3_dirs
 
 - name: Install the i3 idle-policy script
   ansible.builtin.template:
     src: sb-i3-power.j2
     dest: "{{ sb_home }}/.local/bin/sb-i3-power"
     mode: "0755"
+  when: not (ansible_check_mode and power_i3_dirs is changed)
   notify: Apply the idle policy to this X session
 
 - name: Run the idle-policy script from i3
@@ -86,6 +95,7 @@
     src: 10-power.conf
     dest: "{{ sb_home }}/.config/i3/config.d/10-power.conf"
     mode: "0644"
+  when: not (ansible_check_mode and power_i3_dirs is changed)
 
 # --- Plasma 6: the same policy in its own settings files ------------------------------
 # KDE writes nested groups as [AC][Display]; ini_file adds the outer brackets itself.

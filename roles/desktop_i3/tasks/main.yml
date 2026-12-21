@@ -11,6 +11,7 @@
     path: "{{ sb_home }}/.config/i3/config.d"
     state: directory
     mode: "0755"
+  register: desktop_i3_dir
 
 - name: Look for an i3 config
   ansible.builtin.stat:
@@ -25,7 +26,9 @@
     remote_src: true
     force: false
     mode: "0644"
-  when: not desktop_i3_config.stat.exists
+  when:
+    - not desktop_i3_config.stat.exists
+    - not (ansible_check_mode and desktop_i3_dir is changed)
 
 # The one line this tool adds to your own config; everything else lives in config.d.
 - name: Load config.d fragments from the i3 config

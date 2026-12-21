@@ -3,6 +3,7 @@
 They need only Python and PyYAML, so they work before Ansible is installed.
 """
 
+import re
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,60 @@ class RoleConventions(unittest.TestCase):
                 if isinstance(value, str) and value.startswith("/"):
                     with self.subTest(path=str(path), task=task["name"]):
                         self.fail(f"{key}: {value} should start with '{{{{ sb_root }}}}' or be guarded by sb_live")
+
+
+class EditRules(unittest.TestCase):
+    """The in-place edits of system files, exercised the way Ansible applies them."""
+
+    COMPONENTS = "main contrib non-free non-free-firmware"
+
+    def rule(self, role_file, name_end, module):
+        tasks = yaml.safe_load((REPO / role_file).read_text())
+        return next(t for t in tasks if t["name"].endswith(name_end))[module]
+
+    def apply(self, rule, text):
+        replacement = rule["replace"].replace("{{ base_apt_components }}", self.COMPONENTS)
+        return re.sub(rule["regexp"], replacement, text, flags=re.MULTILINE)
+
+    def test_sources_list_gets_all_components_once(self):
+        rule = self.rule("roles/base/tasks/main.yml", "in sources.list", "ansible.builtin.replace")
+        before = (
+            "#deb cdrom:[Debian 13 _Trixie_ NETINST]/ trixie main non-free-firmware\n"
+            "deb http://deb.debian.org/debian/ trixie main non-free-firmware\n"
+            "deb-src http://deb.debian.org/debian/ trixie main\n"
+            "deb http://security.debian.org/debian-security trixie-security main contrib\n"
+            "deb [signed-by=/usr/share/keyrings/x.gpg] https://example.org/apt stable main\n"
+        )
+        after = self.apply(rule, before)
+        self.assertEqual(after.count(self.COMPONENTS), 3)
+        self.assertIn("#deb cdrom:[Debian 13 _Trixie_ NETINST]/ trixie main non-free-firmware\n", after)
+        self.assertIn("https://example.org/apt stable main\n", after)  # third-party line untouched
+        self.assertEqual(self.apply(rule, after), after)
+
+    def test_deb822_sources_get_all_components_once(self):
+        rule = self.rule("roles/base/tasks/main.yml", "in debian.sources", "ansible.builtin.replace")
+        before = "Types: deb\nSuites: trixie\nComponents: main non-free-firmware\n\nComponents: main\n"
+        after = self.apply(rule, before)
+        self.assertEqual(after.count("Components: " + self.COMPONENTS), 2)
+        self.assertEqual(self.apply(rule, after), after)
+
+    def test_grub_parameter_is_added_once(self):
+        rule = self.rule("roles/common/tasks/grub_param.yml", "to the GRUB defaults", "ansible.builtin.lineinfile")
+        tidy = self.rule("roles/common/tasks/grub_param.yml", "parameter list", "ansible.builtin.replace")
+
+        def add(line, param):
+            regexp = rule["regexp"].replace("{{ grub_param | regex_escape }}", re.escape(param))
+            match = re.search(regexp, line)
+            if match:
+                line = match.expand(rule["line"].replace("{{ grub_param }}", param))
+            return re.sub(tidy["regexp"], tidy["replace"], line)
+
+        key = 'GRUB_CMDLINE_LINUX_DEFAULT="%s"'
+        self.assertEqual(add(key % "quiet", "a.b=1"), key % "quiet a.b=1")
+        self.assertEqual(add(key % "", "a.b=1"), key % "a.b=1")
+        self.assertEqual(add(key % "quiet a.b=1 splash", "a.b=1"), key % "quiet a.b=1 splash")
+        self.assertEqual(add(key % "quiet xa.b=1", "a.b=1"), key % "quiet xa.b=1 a.b=1")
+        self.assertEqual(add('GRUB_CMDLINE_LINUX=""', "a.b=1"), 'GRUB_CMDLINE_LINUX=""')
 
 
 class Helpers(unittest.TestCase):

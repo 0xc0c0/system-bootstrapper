@@ -42,7 +42,7 @@
 
     - name: Refuse an unexpected release tag
       ansible.builtin.assert:
-        that: logitech_tag is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+        that: logitech_tag is match('^v[0-9]+[.][0-9]+[.][0-9]+$')
         fail_msg: "GitHub pointed at an unexpected release: {{ logitech_latest.url }}"
         quiet: true
 
