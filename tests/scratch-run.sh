@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Integration test: apply every module to a scratch root and a scratch home, twice.
-# The second pass must change nothing, which is what "idempotent" means here.
-# Needs Ansible. Uses no sudo and touches nothing outside the scratch directory
-# (package installs, services and other real-system tasks are skipped).
+# Integration test: run the real playbook against a scratch root and a scratch home.
+#
+#   1. A dry run on the empty tree must succeed and must write nothing.
+#   2. Applying every module must succeed.
+#   3. Applying again must change nothing, which is what "idempotent" means here.
+#   4. A module that fails must not stop later modules, and handlers must still run.
+#
+# Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
+# cloned). Uses no sudo and touches nothing outside the scratch directory: package
+# installs, services and other real-system tasks are skipped when sb_root is set.
 #
 #   tests/scratch-run.sh [scratch-dir]
 set -euo pipefail
@@ -25,9 +31,10 @@ import json, sys
 from sblib.modules import discover
 from sblib.util import REPO
 work, root = sys.argv[1:3]
+common = {"sb_root": root}
 json.dump({
+    **common,
     "sb_modules": [m.name for m in discover(REPO)],
-    "sb_root": root,
     "git_user_name": "Scratch Test",
     "git_user_email": "scratch@example.invalid",
     "kernel_params_extra": "processor.max_cstate=1 scratch.test=1",
@@ -35,34 +42,99 @@ json.dump({
     "windows_vm_password": "scratch & <test>",
     "base_apt_force_ipv4": True,
 }, open(f"{work}/vars.json", "w"))
+json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
+          open(f"{work}/vars-keep-going.json", "w"))
 PY
 
-run() {
-  HOME="$home" ANSIBLE_CONFIG="$repo/ansible.cfg" ANSIBLE_CALLBACKS_ENABLED=sb_report \
-    SB_REPORT_FILE="$work/report-$1.jsonl" \
-    ansible-playbook site.yml --extra-vars "@$work/vars.json" --extra-vars ansible_become=false
+# Every per-user location is pointed into the scratch home, so nothing that honours
+# XDG_* or GNUPGHOME can reach the real one.
+#   play <report-name> <vars-file> [ansible-playbook options...]
+play() {
+  local name="$1" vars="$2"
+  shift 2
+  HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
+    XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" GNUPGHOME="$home/.gnupg" \
+    ANSIBLE_CONFIG="$repo/ansible.cfg" ANSIBLE_CALLBACKS_ENABLED=sb_report \
+    ANSIBLE_ROLES_PATH="$repo/roles:$repo/tests/roles" \
+    ANSIBLE_LOCAL_TEMP="$work/ansible-tmp" ANSIBLE_REMOTE_TEMP="$work/ansible-tmp" \
+    SB_REPORT_FILE="$work/report-$name.jsonl" \
+    ansible-playbook site.yml --extra-vars "@$work/$vars" --extra-vars ansible_become=false "$@"
 }
 
-echo "== pass 1: apply to $work"
-run 1
-echo "== pass 2: must change nothing"
-run 2
+snapshot() {
+  (cd "$work" && find root home -type f -exec sha256sum {} + | sort -k2)
+}
 
-python3 - "$work" <<'PY'
-import json, sys
-work = sys.argv[1]
-def load(n):
-    return [json.loads(line) for line in open(f"{work}/report-{n}.jsonl")]
-first, second = load(1), load(2)
-failed = [r for r in first + second if r["status"] == "failed"]
-drift = [r for r in second if r["status"] == "changed"]
-print(f"pass 1: {sum(r['status'] == 'changed' for r in first)} changed, "
-      f"{sum(r['status'] == 'ok' for r in first)} ok, {sum(r['status'] == 'skipped' for r in first)} skipped")
-for r in failed:
-    print(f"FAILED   {r['module']}: {r['task']}: {r['msg']}")
-for r in drift:
-    print(f"NOT IDEMPOTENT   {r['module']}: {r['task']}")
-if failed or drift:
+echo "== 1. dry run on the empty tree: must succeed and write nothing"
+snapshot > "$work/before-dry-run.txt"
+play dry vars.json --check
+snapshot > "$work/after-dry-run.txt"
+if ! diff -u "$work/before-dry-run.txt" "$work/after-dry-run.txt"; then
+  echo "FAILED: the dry run changed files (listed above)"
+  exit 1
+fi
+
+echo "== 2. apply to $work"
+play 1 vars.json
+echo "== 3. apply again: must change nothing"
+play 2 vars.json
+
+echo "== 4. a failing module: later modules and handlers must still run"
+set +e
+play keep-going vars-keep-going.json
+keep_going_rc=$?
+set -e
+
+python3 - "$work" "$root" "$keep_going_rc" <<'PY'
+import json, os, sys
+work, root, keep_going_rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
+
+def load(name):
+    with open(f"{work}/report-{name}.jsonl") as handle:
+        return [json.loads(line) for line in handle]
+
+def count(rows, status):
+    return sum(row["status"] == status for row in rows)
+
+problems = []
+dry, first, second, keep = load("dry"), load(1), load(2), load("keep-going")
+print(f"dry run: {count(dry, 'changed')} would change, {count(dry, 'ok')} ok, {count(dry, 'skipped')} skipped")
+print(f"pass 1:  {count(first, 'changed')} changed, {count(first, 'ok')} ok, {count(first, 'skipped')} skipped")
+print(f"pass 2:  {count(second, 'changed')} changed, {count(second, 'ok')} ok, {count(second, 'skipped')} skipped")
+
+for name, rows in (("dry run", dry), ("pass 1", first), ("pass 2", second)):
+    for row in rows:
+        if row["status"] == "failed":
+            problems.append(f"FAILED in {name}   {row['module']}: {row['task']}: {row['msg']}")
+for row in second:
+    if row["status"] == "changed":
+        problems.append(f"NOT IDEMPOTENT   {row['module']}: {row['task']}")
+
+# Stage 4: the playbook must report the failure, and everything else must have happened.
+if keep_going_rc == 0:
+    problems.append("KEEP-GOING   the playbook exited 0 although a module failed")
+for marker, meaning in (
+    ("t_change_then_fail.handler", "the failed module's handler did not run"),
+    ("t_after", "the module after the failed one did not run"),
+    ("t_after.handler", "the later module's handler did not run"),
+):
+    if not os.path.exists(f"{root}/{marker}"):
+        problems.append(f"KEEP-GOING   {meaning}")
+failed_in = {row["module"] for row in keep if row["status"] == "failed"}
+if failed_in != {"t_change_then_fail"}:
+    problems.append(f"KEEP-GOING   failures were recorded against {sorted(map(str, failed_in))}")
+handler_owner = {row["task"]: row["module"] for row in keep if "handler ran" in row["task"]}
+expected = {
+    "Record that the failed module's handler ran": "t_change_then_fail",
+    "Record that the later module's handler ran": "t_after",
+}
+if handler_owner != expected:
+    problems.append(f"KEEP-GOING   handlers were recorded as {handler_owner}")
+
+for problem in problems:
+    print(problem)
+if problems:
     sys.exit(1)
-print("pass 2: nothing changed. Scratch tree left in", work)
+print("keep-going: the failure was reported, later modules and all handlers ran")
+print("All stages passed. Scratch tree left in", work)
 PY

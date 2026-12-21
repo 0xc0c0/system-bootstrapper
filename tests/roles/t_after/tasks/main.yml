@@ -1,0 +1,8 @@
+---
+# Test fixture, used by tests/scratch-run.sh only: a module that runs after a failed one.
+- name: Change something in a later module
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/t_after"
+    content: "changed\n"
+    mode: "0644"
+  notify: Record that the later module's handler ran

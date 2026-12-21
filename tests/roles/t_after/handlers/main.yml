@@ -1,0 +1,6 @@
+---
+- name: Record that the later module's handler ran
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/t_after.handler"
+    content: "ran\n"
+    mode: "0644"

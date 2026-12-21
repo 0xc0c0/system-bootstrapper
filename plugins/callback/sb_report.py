@@ -50,9 +50,11 @@ class CallbackModule(CallbackBase):
         role = getattr(task, "_role", None)
         if role is None and status != "failed":
             return  # playbook bookkeeping, not a module's work
+        if (getattr(task, "vars", None) or {}).get("sb_report") is False:
+            return  # the task asked to be left out (site.yml's closing exit-code task)
+        # Handlers are flushed inside the module that asked for them (tasks/module.yml),
+        # so the current module is right for them too, including shared `common` ones.
         module = self._module
-        if type(task).__name__ == "Handler" and role is not None:
-            module = role.get_name()
         message = body.get("msg") or ""
         if status == "failed" and not message:
             for item in body.get("results") or []:

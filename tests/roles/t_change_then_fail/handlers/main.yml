@@ -1,0 +1,6 @@
+---
+- name: Record that the failed module's handler ran
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/t_change_then_fail.handler"
+    content: "ran\n"
+    mode: "0644"

@@ -270,19 +270,24 @@ def cmd_run(args, dry: bool) -> int:
         no_sudo=no_sudo, verbosity=args.verbose,
     )
     ui.section("Dry-run results" if dry else "Results")
-    print_summary(summarize(report), dry)
+    summary = summarize(report)
+    print_summary(summary, dry)
+
+    # One module failing must not hold back the others' sign-ins and notes. A module
+    # counts as applied when Ansible reached it and none of its tasks failed.
+    applied = [m for m in selected if m.name in summary and not summary[m.name]["failed"]]
 
     step_failures = 0
-    if not dry and code == 0 and any(m.steps for m in selected):
+    if not dry and any(m.steps for m in applied):
         ui.section("Hands-on steps")
-        step_failures = run_steps(selected, values, prompter)
+        step_failures = run_steps(applied, values, prompter)
 
     ui.section("Checks")
     counts = run_checks(selected, values, use_sudo=passwordless_sudo())
     print_totals(counts)
 
-    notes = [render(m.message, values).strip() for m in selected if m.message]
-    if notes and not dry and code == 0:
+    notes = [render(m.message, values).strip() for m in applied if m.message]
+    if notes and not dry:
         ui.section("Next steps")
         for text in notes:
             for number, raw in enumerate(text.splitlines()):

@@ -1,5 +1,10 @@
 ---
 # One module is one role. A failure ends that module only; later modules still run.
+#
+# Handlers are run at the end of each module rather than at the end of the play.
+# Ansible skips end-of-play handlers once anything has failed, which would leave, say,
+# an edited /etc/default/grub without its update-grub, and the next run would see the
+# file as already correct and never ask for the handler again.
 - name: "Start module {{ sb_module }}"
   ansible.builtin.set_fact:
     sb_current_module: "{{ sb_module }}"
@@ -9,7 +14,20 @@
     - name: "Include role {{ sb_module }}"
       ansible.builtin.include_role:
         name: "{{ sb_module }}"
+
+    - name: Run the handlers this module asked for
+      ansible.builtin.meta: flush_handlers
   rescue:
     - name: "Mark {{ sb_module }} as failed"
       ansible.builtin.set_fact:
         sb_failed_modules: "{{ sb_failed_modules + [sb_module] }}"
+
+    # Changes made before the failure are real, so their handlers still have to run.
+    - name: Finish what the failed module had started
+      block:
+        - name: Run the handlers the failed module had already asked for
+          ansible.builtin.meta: flush_handlers
+      rescue:
+        - name: Note that a handler failed as well
+          ansible.builtin.debug:
+            msg: "A handler of {{ sb_module }} failed as well; see the error above."

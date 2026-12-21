@@ -42,7 +42,11 @@
       ansible.builtin.set_fact:
         sb_current_module: ""
 
+    # This only sets the exit code. Each failure is already in the report under its
+    # own module, so the sb_report callback leaves this task out (sb_report: false).
     - name: Report modules that did not finish
       ansible.builtin.fail:
         msg: "These modules did not finish: {{ sb_failed_modules | join(', ') }}"
       when: sb_failed_modules | length > 0
+      vars:
+        sb_report: false

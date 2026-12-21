@@ -1,0 +1,13 @@
+---
+# Test fixture, used by tests/scratch-run.sh only: a module that changes something,
+# asks for a handler, and then fails.
+- name: Change something
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/t_change_then_fail"
+    content: "changed\n"
+    mode: "0644"
+  notify: Record that the failed module's handler ran
+
+- name: Fail after the change
+  ansible.builtin.fail:
+    msg: This module fails on purpose.
