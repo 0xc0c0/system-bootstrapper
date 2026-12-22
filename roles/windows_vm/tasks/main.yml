@@ -1,7 +1,7 @@
 ---
 - name: Look for an existing VM
   ansible.builtin.command:
-    argv: [virsh, --connect, "qemu:///system", dominfo, "{{ windows_vm_name }}"]
+    argv: [virsh, --connect, "{{ windows_vm_connect }}", dominfo, "{{ windows_vm_name }}"]
   become: true
   register: windows_vm_dom
   changed_when: false
@@ -102,8 +102,23 @@
 
     - name: Install the ISO authoring tool
       ansible.builtin.apt:
-        name: xorriso
+        name: "{{ windows_vm_packages }}"
         state: present
+      become: true
+      when:
+        - sb_live
+        - windows_vm_unattended
+        - windows_vm_packages | length > 0
+
+    # The ISO will hold the first password, so it starts out as an empty file that
+    # only its owner can read. xorriso then fills that same file and keeps the mode.
+    # libvirt hands the file to QEMU when the VM starts.
+    - name: Create the answer ISO as a private file
+      ansible.builtin.copy:
+        content: ""
+        dest: "{{ windows_vm_unattend_iso }}"
+        mode: "0600"
+        force: false
       become: true
       when:
         - sb_live
@@ -128,17 +143,6 @@
       when:
         - sb_live
         - windows_vm_unattended
-
-    # It holds the first password. libvirt hands the file to QEMU when the VM starts.
-    - name: Keep the answer file ISO private
-      ansible.builtin.file:
-        path: "{{ windows_vm_unattend_iso }}"
-        mode: "0600"
-      become: true
-      when:
-        - sb_live
-        - windows_vm_unattended
-        - not ansible_check_mode
 
     - name: Create the virtual disk
       ansible.builtin.command:
@@ -165,23 +169,50 @@
         - sb_live
         - not ansible_check_mode
 
-    - name: Define the VM
-      ansible.builtin.command:
-        argv: [virsh, --connect, "qemu:///system", define, "{{ windows_vm_work_dir }}/domain.xml"]
-      become: true
-      when: sb_live
+    # From here on libvirt knows the VM. Should it not start, its definition is taken
+    # back, so that the next run builds it again and does not find a VM that "exists".
+    - name: Define and start the VM
+      block:
+        - name: Define the VM
+          ansible.builtin.command:
+            argv: [virsh, --connect, "{{ windows_vm_connect }}", define, "{{ windows_vm_work_dir }}/domain.xml"]
+          become: true
+          when: sb_live
 
-    # The DVD only boots when a key is pressed at its prompt, so keys are sent for a
-    # short while. After Setup's first reboot the disk boots and nothing is pressed.
-    - name: Start the unattended Windows install
-      ansible.builtin.shell: |
-        virsh --connect qemu:///system start {{ windows_vm_name | quote }}
-        for i in $(seq 1 {{ windows_vm_boot_key_seconds | int }}); do
-          virsh --connect qemu:///system send-key {{ windows_vm_name | quote }} KEY_ENTER >/dev/null 2>&1 || true
-          sleep 1
-        done
-      become: true
-      changed_when: true
-      when:
-        - sb_live
-        - windows_vm_unattended
+        - name: Start the unattended Windows install
+          ansible.builtin.command:
+            argv: [virsh, --connect, "{{ windows_vm_connect }}", start, "{{ windows_vm_name }}"]
+          become: true
+          when:
+            - sb_live
+            - windows_vm_unattended
+
+        # The DVD only boots when a key is pressed at its prompt, so Enter is pressed for
+        # a short while. After Setup's first reboot the disk boots and no key is needed.
+        - name: Press Enter at the DVD's boot prompt
+          ansible.builtin.shell: |
+            for i in $(seq 1 {{ windows_vm_boot_key_seconds | int }}); do
+              virsh --connect {{ windows_vm_connect | quote }} send-key {{ windows_vm_name | quote }} KEY_ENTER >/dev/null 2>&1 || true
+              sleep 1
+            done
+          become: true
+          changed_when: false
+          when:
+            - sb_live
+            - windows_vm_unattended
+      rescue:
+        # Only a VM that this run defined gets here, and its disk has never been booted.
+        - name: Take back the definition of the VM that did not start
+          ansible.builtin.command:
+            argv: [virsh, --connect, "{{ windows_vm_connect }}", undefine, --nvram, --tpm, "{{ windows_vm_name }}"]
+          become: true
+          register: windows_vm_undefine
+          changed_when: windows_vm_undefine.rc == 0
+          failed_when: false
+          when: sb_live
+
+        - name: Stop, because the VM did not start
+          ansible.builtin.fail:
+            msg: >-
+              The VM did not start. Its definition was taken back; fix the error above and
+              run sb apply again.

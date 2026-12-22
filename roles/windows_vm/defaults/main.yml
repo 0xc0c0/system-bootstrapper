@@ -10,6 +10,7 @@ windows_vm_user: "{{ sb_user }}"
 windows_vm_password: ""
 
 # Not asked; change them in ~/.config/system-bootstrapper/host.yml when needed.
+windows_vm_packages: [xorriso]   # packs the answer file into an ISO; unattended installs only
 windows_vm_locale: en-US
 # A Windows time zone name such as "UTC". Empty takes this machine's own zone when
 # vars/main.yml knows its Windows name; otherwise Setup picks one and you set it later.

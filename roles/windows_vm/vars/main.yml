@@ -1,4 +1,5 @@
 ---
+windows_vm_connect: qemu:///system   # the libvirt that runs the VM
 windows_vm_images: /var/lib/libvirt/images
 windows_vm_work_dir: "/var/lib/libvirt/sb/{{ windows_vm_name }}"
 windows_vm_disk: "{{ windows_vm_images }}/{{ windows_vm_name }}.qcow2"
@@ -74,7 +75,7 @@ windows_vm_zone_names:
 windows_vm_argv: "{{ windows_vm_argv_base + (windows_vm_argv_unattend if windows_vm_unattended else []) }}"
 windows_vm_argv_base:
   - virt-install
-  - --connect=qemu:///system
+  - "--connect={{ windows_vm_connect }}"
   - "--name={{ windows_vm_name }}"
   - --osinfo=win11
   - "--memory={{ (windows_vm_memory_gb | int) * 1024 }}"

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Stand-in for virsh, used by tests/scratch-run.sh. It keeps the state of one VM as
+# files in $SB_FAKE_LIBVIRT and logs every call, so the test can see what the
+# windows_vm module did. A file named fail-start in that directory makes `start` fail.
+set -eu
+state="$SB_FAKE_LIBVIRT"
+echo "virsh $*" >> "$state/calls"
+[ "$1" = "--connect" ] && shift 2
+action="$1"
+shift
+case "$action" in
+  dominfo)
+    [ -e "$state/defined" ] || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+    ;;
+  define)
+    [ -s "$1" ] || { echo "error: $1 holds no definition" >&2; exit 1; }
+    : > "$state/defined"
+    ;;
+  start)
+    [ -e "$state/defined" ] || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+    if [ -e "$state/fail-start" ]; then
+      echo "error: Failed to start domain '$1'" >&2
+      echo "error: stand-in: the start was refused on purpose" >&2
+      exit 1
+    fi
+    : > "$state/running"
+    ;;
+  send-key)
+    [ -e "$state/running" ] || exit 1
+    echo "$2" >> "$state/keys"
+    ;;
+  undefine)
+    [ -e "$state/defined" ] || { echo "error: failed to get domain" >&2; exit 1; }
+    rm -f "$state/defined" "$state/running"
+    ;;
+  *)
+    echo "stand-in virsh: unexpected call: $action $*" >&2
+    exit 2
+    ;;
+esac

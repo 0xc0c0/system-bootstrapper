@@ -42,6 +42,20 @@ class CallbackModule(CallbackBase):
             body = result._result
         return task, body
 
+    def _failure_text(self, body):
+        """Why a task failed, in the failing program's own words where it said anything."""
+        for item in body.get("results") or []:
+            if isinstance(item, dict) and item.get("failed"):
+                return self._failure_text(item)   # a loop: the first item that failed
+        message = body.get("msg") or ""
+        output = str(body.get("stderr") or body.get("module_stderr") or "").strip()
+        if message == "non-zero return code":
+            # All that command and shell say. The reason is what the program printed last.
+            lines = [line.strip() for line in (output or str(body.get("stdout") or "")).splitlines()
+                     if line.strip()]
+            return lines[-1] if lines else "exit status %s" % body.get("rc")
+        return message or output
+
     def _record(self, result, status):
         if self._out is None:
             return
@@ -57,13 +71,7 @@ class CallbackModule(CallbackBase):
         # Handlers are flushed inside the module that asked for them (tasks/module.yml),
         # so the current module is right for them too, including shared `common` ones.
         module = self._module
-        message = body.get("msg") or ""
-        if status == "failed" and not message:
-            for item in body.get("results") or []:
-                if isinstance(item, dict) and item.get("failed") and item.get("msg"):
-                    message = item["msg"]
-                    break
-            message = message or body.get("stderr") or body.get("module_stderr") or ""
+        message = self._failure_text(body) if status == "failed" else (body.get("msg") or "")
         if isinstance(message, (list, tuple)):
             message = "\n".join(str(item) for item in message)
         self._out.write(json.dumps({

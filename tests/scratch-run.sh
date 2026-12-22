@@ -7,6 +7,10 @@
 #   4. A module that fails must not stop later modules, and handlers must still run.
 #   5. Where virt-install and xorriso are installed: the Windows answer file packs into
 #      an ISO, and the VM definition comes out as designed on libvirt's test driver.
+#   6. Where xorriso and qemu-img are installed: the Windows VM is built for real, but
+#      against stand-in virsh and virt-install commands (tests/stand-ins). A VM that
+#      does not start must fail the module and leave nothing behind; the next run must
+#      build it; the run after that must leave the VM alone.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
 # cloned). Uses no sudo and touches nothing outside the scratch directory: package
@@ -47,6 +51,21 @@ json.dump({
 }, open(f"{work}/vars.json", "w"))
 json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
           open(f"{work}/vars-keep-going.json", "w"))
+# Stage 6 runs the module as on a real system (no sb_root), so every path it uses is
+# given here, inside the scratch tree. The connection address is the harmless test
+# driver in case a real virsh is ever reached.
+json.dump({
+    "sb_modules": ["windows_vm"],
+    "sb_needs_root": False,
+    "windows_vm_connect": "test:///default",
+    "windows_vm_packages": [],           # apt needs root; the stage needs xorriso installed
+    "windows_vm_images": f"{work}/vm-build/images",
+    "windows_vm_work_dir": f"{work}/vm-build/work",
+    "windows_vm_iso": f"{work}/windows.iso",
+    "windows_vm_virtio_url": f"file://{work}/vm-build/virtio-src.iso",
+    "windows_vm_password": "scratch & <test>",
+    "windows_vm_boot_key_seconds": 2,
+}, open(f"{work}/vars-vm-build.json", "w"))
 PY
 
 # Every per-user location is pointed into the scratch home, so nothing that honours
@@ -105,10 +124,39 @@ else
   echo "== 5. skipped: virt-install or xorriso is not installed"
 fi
 
-python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" <<'PY'
-import json, os, subprocess, sys
+build_stage=skipped
+vm_fail_rc=0
+if command -v xorriso >/dev/null && command -v qemu-img >/dev/null; then
+  echo "== 6. Windows VM build against stand-in virsh and virt-install"
+  build_stage=run
+  state="$work/vm-build/state"
+  mkdir -p "$work/vm-build/images" "$state"
+  echo "not a real driver CD" > "$work/vm-build/virtio-src.iso"
+  #   build <report-name>: one run of the module; the stand-ins' call log is kept per run
+  build() {
+    local rc=0
+    PATH="$repo/tests/stand-ins:$PATH" SB_FAKE_LIBVIRT="$state" play "$1" vars-vm-build.json || rc=$?
+    mv "$state/calls" "$work/vm-build/calls-$1"
+    return "$rc"
+  }
+  touch "$state/fail-start"
+  set +e
+  build vm-fail
+  vm_fail_rc=$?
+  set -e
+  [ -e "$state/defined" ] && touch "$work/vm-build/left-behind"
+  rm "$state/fail-start"
+  build vm-1
+  build vm-2
+else
+  echo "== 6. skipped: xorriso or qemu-img is not installed"
+fi
+
+python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" <<'PY'
+import json, os, stat, subprocess, sys
 import xml.etree.ElementTree as ET
 work, root, keep_going_rc, vm_stage = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+build_stage, vm_fail_rc = sys.argv[5], int(sys.argv[6])
 
 def load(name):
     with open(f"{work}/report-{name}.jsonl") as handle:
@@ -217,6 +265,45 @@ if vm_stage == "run":
         if domain.findtext("memory") != str(16 * 1024 * 1024):
             problems.append(f"VM   memory came out as {domain.findtext('memory')} KiB")
 
+# Stage 6: the build against the stand-ins.
+if build_stage == "run":
+    build = f"{work}/vm-build"
+
+    def calls(name):
+        with open(f"{build}/calls-{name}") as handle:
+            return [line.split()[3] if line.startswith("virsh --connect") else line.split()[0]
+                    for line in handle]
+
+    failed = [row for row in load("vm-fail") if row["status"] == "failed"]
+    if vm_fail_rc == 0 or not failed:
+        problems.append("VM BUILD   a VM that did not start was not reported as a failure")
+    elif failed[0]["task"] != "Start the unattended Windows install" \
+            or failed[0]["msg"] != "error: stand-in: the start was refused on purpose":
+        problems.append(f"VM BUILD   the failure was reported as {failed[0]['task']!r}: {failed[0]['msg']!r}")
+    if calls("vm-fail") != ["dominfo", "virt-install", "define", "start", "undefine"]:
+        problems.append(f"VM BUILD   a failed start led to these calls: {calls('vm-fail')}")
+    if os.path.exists(f"{build}/left-behind"):
+        problems.append("VM BUILD   the VM that did not start was left defined")
+
+    for row in load("vm-1") + load("vm-2"):
+        if row["status"] == "failed":
+            problems.append(f"VM BUILD   {row['task']}: {row['msg']}")
+    if calls("vm-1") != ["dominfo", "virt-install", "define", "start", "send-key", "send-key"]:
+        problems.append(f"VM BUILD   the build made these calls: {calls('vm-1')}")
+    if not (os.path.exists(f"{build}/state/defined") and os.path.exists(f"{build}/state/running")):
+        problems.append("VM BUILD   the VM is not defined and running after the build")
+    for name in ("images/sb-win11-windows.iso", "images/virtio-win.iso", "images/win11.qcow2",
+                 "images/sb-win11-unattend.iso", "work/autounattend.xml", "work/domain.xml"):
+        if not os.path.exists(f"{build}/{name}"):
+            problems.append(f"VM BUILD   {name} was not made")
+    for name in ("images/sb-win11-unattend.iso", "work/autounattend.xml", "work/domain.xml"):
+        if os.path.exists(f"{build}/{name}") and stat.S_IMODE(os.stat(f"{build}/{name}").st_mode) != 0o600:
+            problems.append(f"VM BUILD   {name} can be read by others; it holds the first password")
+
+    again = [f"{row['task']} ({row['status']})" for row in load("vm-2") if row["status"] == "changed"]
+    if again or calls("vm-2") != ["dominfo"]:
+        problems.append(f"VM BUILD   an existing VM was touched again: {again} {calls('vm-2')}")
+
 for problem in problems:
     print(problem)
 if problems:
@@ -224,5 +311,8 @@ if problems:
 print("keep-going: the failure was reported, later modules and all handlers ran")
 if vm_stage == "run":
     print("windows vm: the answer ISO and the VM definition are as designed (q35 and UEFI not covered)")
+if build_stage == "run":
+    print("windows vm: a failed start is reported and undone, the next run builds the VM, "
+          "and a built VM is left alone (stand-in libvirt)")
 print("All stages passed. Scratch tree left in", work)
 PY

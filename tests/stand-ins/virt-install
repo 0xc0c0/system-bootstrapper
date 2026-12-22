@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for virt-install, used by tests/scratch-run.sh: logs the call and prints a
+# definition, as `virt-install --print-xml` does.
+set -eu
+echo "virt-install $*" >> "$SB_FAKE_LIBVIRT/calls"
+echo "<domain type='test'><name>stand-in</name></domain>"
