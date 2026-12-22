@@ -305,6 +305,12 @@ def cmd_run(args, dry: bool) -> int:
     ui.section("Dry-run results" if dry else "Results")
     summary = summarize(report)
     print_summary(summary, dry)
+    if code != 0 and not any(m.name in summary for m in selected):
+        # For example a mistyped sudo password: no module was reached.
+        print()
+        ui.line("fail", "Ansible stopped before the first module, so nothing was changed.",
+                f"full log: {log_path()}")
+        return 2
 
     # One module failing must not hold back the others' sign-ins and notes. A module
     # counts as applied when Ansible reached it and none of its tasks failed.

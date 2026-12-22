@@ -15,6 +15,8 @@
     sb_user: "{{ ansible_facts['user_id'] }}"
     sb_home: "{{ ansible_facts['env']['HOME'] }}"
     sb_failed_modules: []
+    # sb sets this to false when no chosen module needs root.
+    sb_needs_root: true
   tasks:
     - name: Refuse to run as root
       ansible.builtin.assert:
@@ -31,6 +33,14 @@
           This is {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
           The modules are written for Debian 13 (trixie).
         quiet: true
+
+    # A mistyped sudo password fails here, once, and not again in every module.
+    - name: Check that sudo accepts your password
+      ansible.builtin.command: "true"
+      become: true
+      changed_when: false
+      check_mode: false
+      when: sb_needs_root | bool
 
     - name: Apply each module
       ansible.builtin.include_tasks: tasks/module.yml

@@ -46,7 +46,7 @@ def run_playbook(
         vars_file = run_dir / "vars.json"
         fd = os.open(vars_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as handle:
-            json.dump({**values, "sb_modules": module_names}, handle)
+            json.dump({**values, "sb_modules": module_names, "sb_needs_root": needs_root}, handle)
         report_file = run_dir / "report.jsonl"
 
         command = ["ansible-playbook", "site.yml", "--extra-vars", f"@{vars_file}"]
