@@ -15,6 +15,52 @@ windows_vm_generic_keys:
 windows_vm_product_key: "{{ windows_vm_generic_keys.get(windows_vm_edition, '') }}"
 windows_vm_computer_name: "{{ (windows_vm_name | upper | regex_replace('[^A-Z0-9-]', '-'))[:15] }}"
 
+# Windows has its own names for time zones, and Setup stops on one it does not know,
+# so only well-known zones are listed here.
+windows_vm_host_zone: "{{ (windows_vm_localtime.stat.lnk_source | default('')) | regex_replace('^.*/zoneinfo/', '') }}"
+windows_vm_timezone_name: >-
+  {{ windows_vm_timezone if (windows_vm_timezone | length > 0)
+     else windows_vm_zone_names.get(windows_vm_host_zone, '') }}
+windows_vm_zone_names:
+  UTC: UTC
+  Etc/UTC: UTC
+  America/New_York: Eastern Standard Time
+  America/Detroit: Eastern Standard Time
+  America/Toronto: Eastern Standard Time
+  America/Chicago: Central Standard Time
+  America/Denver: Mountain Standard Time
+  America/Boise: Mountain Standard Time
+  America/Phoenix: US Mountain Standard Time
+  America/Los_Angeles: Pacific Standard Time
+  America/Vancouver: Pacific Standard Time
+  America/Anchorage: Alaskan Standard Time
+  Pacific/Honolulu: Hawaiian Standard Time
+  Europe/London: GMT Standard Time
+  Europe/Dublin: GMT Standard Time
+  Europe/Lisbon: GMT Standard Time
+  Europe/Berlin: W. Europe Standard Time
+  Europe/Amsterdam: W. Europe Standard Time
+  Europe/Zurich: W. Europe Standard Time
+  Europe/Rome: W. Europe Standard Time
+  Europe/Vienna: W. Europe Standard Time
+  Europe/Stockholm: W. Europe Standard Time
+  Europe/Oslo: W. Europe Standard Time
+  Europe/Paris: Romance Standard Time
+  Europe/Madrid: Romance Standard Time
+  Europe/Brussels: Romance Standard Time
+  Europe/Copenhagen: Romance Standard Time
+  Europe/Warsaw: Central European Standard Time
+  Europe/Prague: Central Europe Standard Time
+  Europe/Budapest: Central Europe Standard Time
+  Europe/Athens: GTB Standard Time
+  Europe/Helsinki: FLE Standard Time
+  Asia/Tokyo: Tokyo Standard Time
+  Asia/Seoul: Korea Standard Time
+  Asia/Shanghai: China Standard Time
+  Asia/Singapore: Singapore Standard Time
+  Asia/Kolkata: India Standard Time
+  Australia/Sydney: AUS Eastern Standard Time
+
 # Boot order: the empty disk first, so that after Setup's first reboot the firmware
 # starts the installed system and never the DVD again.
 windows_vm_argv: "{{ windows_vm_argv_base + (windows_vm_argv_unattend if windows_vm_unattended else []) }}"

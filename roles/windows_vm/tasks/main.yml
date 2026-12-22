@@ -83,6 +83,11 @@
       become: true
       when: sb_live
 
+    - name: Read this machine's time zone
+      ansible.builtin.stat:
+        path: "{{ sb_root }}/etc/localtime"
+      register: windows_vm_localtime
+
     - name: Write the Windows answer file
       ansible.builtin.template:
         src: autounattend.xml.j2

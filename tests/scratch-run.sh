@@ -23,6 +23,7 @@ mkdir -p "$root/etc/default" "$root/etc/apt/sources.list.d" "$root/etc/apt/apt.c
 cp /etc/default/grub "$root/etc/default/grub"
 [ -f /etc/apt/sources.list ] && cp /etc/apt/sources.list "$root/etc/apt/sources.list"
 [ -f /etc/apt/sources.list.d/debian.sources ] && cp /etc/apt/sources.list.d/debian.sources "$root/etc/apt/sources.list.d/"
+[ -L /etc/localtime ] && ln -s "$(readlink -f /etc/localtime)" "$root/etc/localtime"
 : > "$work/windows.iso"
 
 cd "$repo"
@@ -87,6 +88,7 @@ set -e
 
 python3 - "$work" "$root" "$keep_going_rc" <<'PY'
 import json, os, sys
+import xml.etree.ElementTree as ET
 work, root, keep_going_rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
 
 def load(name):
@@ -109,6 +111,21 @@ for name, rows in (("dry run", dry), ("pass 1", first), ("pass 2", second)):
 for row in second:
     if row["status"] == "changed":
         problems.append(f"NOT IDEMPOTENT   {row['module']}: {row['task']}")
+
+# The Windows answer file must be XML that carries the password unharmed, although
+# the test password holds characters that mean something in XML.
+answer_file = f"{root}/var/lib/libvirt/sb/win11/autounattend.xml"
+try:
+    tree = ET.parse(answer_file)
+    ns = {"u": "urn:schemas-microsoft-com:unattend"}
+    passwords = {node.text for node in tree.iterfind(".//u:Password/u:Value", ns)}
+    if passwords != {"scratch & <test>"}:
+        problems.append(f"ANSWER FILE   passwords read back as {sorted(map(str, passwords))}")
+    zones = [node.text for node in tree.iterfind(".//u:TimeZone", ns)]
+    zone_file = os.path.realpath("/etc/localtime").split("/zoneinfo/")[-1]
+    print(f"answer file: well-formed, password intact, time zone {zones[0] if zones else 'left to Setup'} (host: {zone_file})")
+except (OSError, ET.ParseError) as error:
+    problems.append(f"ANSWER FILE   {answer_file}: {error}")
 
 # Stage 4: the playbook must report the failure, and everything else must have happened.
 if keep_going_rc == 0:
