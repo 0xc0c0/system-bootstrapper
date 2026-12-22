@@ -1,9 +1,10 @@
 # system-bootstrapper
 
 Cold-configures my Debian 13 (trixie) machines, and checks later that they still
-match. One command takes a fresh install to a working desktop: i3 and KDE Plasma 6,
-no surprise sleep, zsh and dotfiles, Terminator, git with `gh` and `glab`, Claude
-Code with `cmm`, and whichever optional modules the machine needs.
+match. One command takes a fresh install to a working desktop: i3 with every monitor
+placed and scaled, KDE Plasma 6, no surprise sleep, zsh and dotfiles, Terminator, git
+with `gh` and `glab`, Claude Code with `cmm`, and whichever optional modules the
+machine needs.
 
 It is personal tooling: the defaults are mine. It is Debian 13 only, on purpose.
 
@@ -45,12 +46,15 @@ Three kinds of work, each handled the way that fits it:
 Everything else is covered by **checks**: read-only commands each module declares,
 printed as a pass/fail report at the end of every run and on demand.
 
+A module that fails does not stop the others: the rest still run, its own handlers
+still run for what it had already changed, and the summary names what failed.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `sb` or `sb apply` | Configure this machine. Asks only what it does not know yet |
-| `sb plan` | Dry run: show what `apply` would change, with file diffs |
+| `sb plan` | Dry run: show what `apply` would change, with file diffs. `--no-sudo` skips the password for a quick look |
 | `sb check` | Read-only health report. No sudo. Exit code 1 if a check fails |
 | `sb check --sudo` | The same, including checks that read root-only data |
 | `sb list` | Modules and whether each is on for this machine |
@@ -73,6 +77,7 @@ the machine looks like it needs them.
 | `shell` | core | zsh, oh-my-zsh, powerlevel10k, zsh-syntax-highlighting, `~/.local/bin` on PATH |
 | `dotfiles` | core | Clones the dotfiles repo to `~/.dotfiles` and checks it out over `$HOME`, backing up files that differ |
 | `desktop_i3` | core | i3 and session tools; adds one `include` line so fragments in `~/.config/i3/config.d/` load |
+| `displays` | core | `sb-displays`: places the monitors as they stand on the desk and scales them so text is the same size on each, at every i3 login |
 | `desktop_kde` | core | KDE Plasma 6 and SDDM when not already installed |
 | `power` | core | Masks suspend and hibernate, and sets the idle policy for displays in i3 and Plasma |
 | `terminator` | core | Terminator as the default terminal, config seeded once |
@@ -94,6 +99,18 @@ repository, because the repository is public and answers can be private (hostnam
 e-mail addresses, a VM's first password). The file is readable only by you. Delete a
 line to be asked again, or run `sb apply --reconfigure`.
 
+Only a few settings are asked about. Every other one is a default in a module's
+`defaults/main.yml`, and can be changed for one machine by adding it under `vars:` in
+that file by hand (`sb config --edit`). `sb` passes those on to the module they belong
+to and lists them under Settings as "set by hand in host.yml":
+
+```yaml
+vars:
+  windows_vm_disk_bus: sata
+  displays_monitors:
+    - {name: left, serial: ABC123, x: 0, y: 0}
+```
+
 ## Notes on some modules
 
 **power.** Suspend and hibernate are blocked at the systemd level, so no desktop can
@@ -104,6 +121,16 @@ written to `powerdevilrc` and `kscreenlockerrc`.
 **desktop_i3.** Your own `~/.config/i3/config` stays yours (it comes from the
 dotfiles). The only edit is one appended line, `include ~/.config/i3/config.d/*.conf`.
 Commit that line to your dotfiles so new machines get it from there.
+
+**displays.** X11 has one DPI for the whole desktop. `sb-displays` sets it for the
+densest monitor and has the others draw a larger picture that the GPU shrinks, so
+everything is the same physical size on every screen. It runs from `~/.xsessionrc`
+just before i3 starts, and i3 keeps `sb-displays watch` running for monitors that
+come back without their settings. Describe where each monitor stands in
+`~/.config/sb-displays/config.toml` (`sb-displays --help` shows how), or as
+`displays_monitors` in the answers file; without either, monitors keep their order
+and get a scale from their pixel density. `sb-displays preview` tries a layout and
+undoes it unless you keep it. Monitor serial numbers stay out of this repository.
 
 **nvidia.** With Secure Boot on, the driver's kernel module has to be signed with a
 machine owner key before it will load. That enrollment needs you at the firmware
@@ -147,12 +174,16 @@ Conventions the tests enforce:
 ## Testing
 
 ```sh
-python3 -m unittest discover -s tests   # static checks; needs only Python and PyYAML
-tests/scratch-run.sh                    # applies every module to a scratch root and
-                                        # home, twice; the second pass must change nothing
+python3 -m unittest discover -s tests                   # static checks; Python and PyYAML only
+python3 -m unittest discover -s roles/displays/tests    # sb-displays, against stand-in commands
+tests/scratch-run.sh                                    # the real playbook on a scratch root and home
+./sb plan --no-sudo                                     # dry run against this machine, no password
 ```
 
-The scratch run needs Ansible but no sudo, and touches nothing real.
+The scratch run needs Ansible but no sudo, and touches nothing real. It does a dry
+run that must write nothing, applies every module, applies again to prove nothing
+changes, and then checks that a failing module stops neither the modules after it nor
+the handlers.
 
 ## Layout
 

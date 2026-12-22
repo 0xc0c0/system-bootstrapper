@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from sblib.answers import Answers  # noqa: E402
-from sblib.cli import resolve_questions  # noqa: E402
+from sblib.cli import host_overrides, resolve_questions  # noqa: E402
 from sblib.modules import discover, resolve  # noqa: E402
 from sblib.prompts import Prompter  # noqa: E402
 from sblib.util import UserError, matches, render  # noqa: E402
@@ -226,6 +226,19 @@ class Helpers(unittest.TestCase):
             self.assertEqual(oct(answers.path.stat().st_mode & 0o777), "0o600")
             again = Answers.load(answers.path)
             self.assertEqual(again.vars["power_idle_policy"], "always-on")
+
+    def test_hand_written_settings_reach_only_their_own_modules(self):
+        modules = discover(REPO)
+        selected = resolve(modules, ["windows_vm"])
+        with tempfile.TemporaryDirectory() as folder:
+            answers = Answers.load(Path(folder) / "host.yml")
+            answers.vars.update({
+                "windows_vm_timezone": "UTC",          # a role default no question asks for
+                "windows_vm_name": "win11",            # a question: resolve_questions owns it
+                "yubikey_packages": ["gnupg"],         # belongs to a module that is not in this run
+                "sb_root": "/elsewhere",               # not a module setting at all
+            })
+            self.assertEqual(host_overrides(selected, modules, answers), {"windows_vm_timezone": "UTC"})
 
     def test_missing_required_answer_stops_a_quiet_run(self):
         modules = resolve(discover(REPO), ["git"])

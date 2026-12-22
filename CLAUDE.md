@@ -36,6 +36,9 @@ the user-facing description; this file is what to know before changing the code.
 - A literal system path in `path:`/`dest:` starts with `{{ sb_root }}` unless the task
   is guarded by `sb_live`.
 - Question variables are named `<module>_...` and have a default in `defaults/main.yml`.
+  Other role defaults use the same prefix: `sb` passes a `<module>_...` value found in
+  host.yml on to Ansible when that module is in the run, which is how a machine
+  overrides a default nobody is asked about.
 - `when:` conditions must evaluate to real booleans (ansible-core 2.19 rejects
   strings): write `x | bool`, `x | length > 0`, never a bare string variable.
 - A dry run (`sb plan`) must not fail on a fresh machine. A task that needs what an
@@ -47,11 +50,15 @@ the user-facing description; this file is what to know before changing the code.
 ## Testing
 
 ```sh
-python3 -m unittest discover -s tests   # static; no Ansible needed
-tests/scratch-run.sh                    # full apply into a scratch root and home, twice
-./sb plan --no-sudo                     # dry run against the real machine without sudo
-./sb check                              # read-only checks
+python3 -m unittest discover -s tests                 # static; no Ansible needed
+python3 -m unittest discover -s roles/displays/tests  # sb-displays with stand-in commands (40 s)
+tests/scratch-run.sh        # dry run, apply, apply again, and a failing module, in a scratch tree
+./sb plan --no-sudo         # dry run against the real machine without sudo
+./sb check                  # read-only checks
 ```
+
+When trying `sb` out, set `SB_CONFIG_DIR` to a scratch directory. Otherwise the run
+saves an answers file for the real machine, and the owner's next run skips its questions.
 
 Real root tasks (packages, services, GRUB, libvirt) can only be exercised by the
 owner running `./sb` with their sudo password. Say so plainly when a change touches

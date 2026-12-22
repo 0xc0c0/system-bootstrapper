@@ -12,7 +12,6 @@ questions:
   - var: windows_vm_iso
     prompt: Path to the Windows 11 installer ISO (empty if you have not downloaded it yet)
     type: path
-    default: ""
     default_cmd: ls -t "$HOME"/Downloads/Win11*.iso 2>/dev/null | head -n 1
     help: "Get it from https://www.microsoft.com/software-download/windows11 in a browser; Microsoft offers no scriptable download."
   - var: windows_vm_cpus

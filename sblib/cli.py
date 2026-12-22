@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import re
 import socket
@@ -140,7 +141,8 @@ def choose_modules(all_modules, answers, prompter, args, reconfigure) -> list[Mo
 def resolve_questions(modules, answers, prompter, reconfigure, strict=True, ask_all=True) -> dict:
     """A value for every question that applies: saved answer, the user's reply, or the default.
 
-    With ask_all off, a question that has a default is not asked.
+    With ask_all off, only a question without a usable default is asked: one that
+    declares no default at all, or a required one whose default is empty.
     """
     values: dict[str, object] = {}
     announced_section = False
@@ -159,7 +161,8 @@ def resolve_questions(modules, answers, prompter, reconfigure, strict=True, ask_
                 value = saved
             else:
                 default = saved if saved is not None else question.initial()
-                if prompter.interactive and (ask_all or default in (None, "")):
+                unanswered = default is None or (question.required and default == "")
+                if prompter.interactive and (ask_all or unanswered):
                     if not announced_section:
                         ui.section("Questions")
                         announced_section = True
@@ -182,21 +185,50 @@ def resolve_questions(modules, answers, prompter, reconfigure, strict=True, ask_
     return values
 
 
-def show_settings(selected: list[Module], values: dict) -> None:
+def host_overrides(selected: list[Module], all_modules: list[Module], answers: Answers) -> dict:
+    """Settings in host.yml that no question asks for.
+
+    Every role default can be changed for one machine by adding it under `vars:` in
+    host.yml by hand. Only the settings of the modules in this run are passed on.
+    """
+    asked = {question.var for module in all_modules for question in module.questions}
+    prefixes = tuple(module.name + "_" for module in selected)
+    return {
+        var: value for var, value in answers.vars.items()
+        if var not in asked and var.startswith(prefixes)
+    }
+
+
+def _shown(var: str, value: object, secret: bool = False) -> str:
+    if secret or any(word in var for word in ("password", "secret", "token")):
+        return "(hidden)"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, dict)):
+        text = json.dumps(value, ensure_ascii=False)
+        return text if len(text) <= 60 else f"{text[:57]}..."
+    return str(value) if value != "" else ui.style("(none)", "dim")
+
+
+def show_settings(selected: list[Module], values: dict, overrides: dict | None = None) -> None:
+    overrides = overrides or {}
     rows = []
     for module in selected:
         label = module.name
+        prefix = module.name + "_"
         for question in module.questions:
             if question.var not in values:
                 continue
-            value = values[question.var]
-            if question.type == "password":
-                shown = "(hidden)"
-            elif isinstance(value, bool):
-                shown = "yes" if value else "no"
-            else:
-                shown = str(value) if value != "" else ui.style("(none)", "dim")
-            rows.append([ui.style(label, "bold"), question.var.removeprefix(module.name + "_"), shown])
+            shown = _shown(question.var, values[question.var], secret=question.type == "password")
+            rows.append([ui.style(label, "bold"), question.var.removeprefix(prefix), shown])
+            label = ""
+        for var, value in overrides.items():
+            # A longer module name may share this prefix (git_ and git_lfs_): the longest wins.
+            owner = max((m.name for m in selected if var.startswith(m.name + "_")), key=len)
+            if owner != module.name:
+                continue
+            shown = _shown(var, value) + ui.style("  set by hand in host.yml", "dim")
+            rows.append([ui.style(label, "bold"), var.removeprefix(prefix), shown])
             label = ""
     if rows:
         ui.section("Settings")
@@ -247,7 +279,8 @@ def cmd_run(args, dry: bool) -> int:
         )
     values = resolve_questions(selected, answers, prompter, reconfigure, ask_all=ask_all)
     answers.save()
-    show_settings(selected, values)
+    overrides = host_overrides(selected, all_modules, answers)
+    show_settings(selected, values, overrides)
 
     needs_root = any(m.root for m in selected)
     no_sudo = bool(getattr(args, "no_sudo", False))
@@ -265,7 +298,7 @@ def cmd_run(args, dry: bool) -> int:
 
     ui.section("Ansible")
     code, report = run_playbook(
-        [m.name for m in selected], values,
+        [m.name for m in selected], {**overrides, **values},
         check=dry, diff=dry or args.diff, needs_root=needs_root,
         no_sudo=no_sudo, verbosity=args.verbose,
     )
