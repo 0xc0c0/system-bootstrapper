@@ -1,0 +1,24 @@
+---
+displays_packages:
+  - x11-utils           # xdpyinfo
+  - x11-xserver-utils   # xrandr, xrdb, xset
+  - xsettingsd          # tells running apps about the scale
+
+# This machine's monitors. Left empty, ~/.config/sb-displays/config.toml is not touched, and
+# without that file monitors keep their left-to-right order and get a scale from their
+# pixel density. Serial numbers are private, so set this outside the repository.
+#
+#   displays_monitors:
+#     - name: ultrawide     # any name you like
+#       serial: ABC123      # as shown by `sb-displays status`; or `output: DP-4`
+#       x: 0                # where it stands on the desk, in millimetres from the
+#       y: 250              # top left corner of the whole arrangement
+#       scale: 1.15         # optional; 1 is 96 DPI
+#       primary: true       # optional
+displays_monitors: []
+displays_cursor_size: 24    # before scaling
+displays_cursor_theme: ""
+
+# Where Qt apps get their fonts and colours in i3. "kde" means Plasma's settings, which are
+# otherwise ignored outside Plasma. Empty leaves Qt alone.
+displays_qt_theme: kde

@@ -1,0 +1,31 @@
+title: Monitor layout and scaling in i3
+description: Arranges the monitors the way they stand on the desk and scales them so text is the same size on every screen, at each i3 login.
+kind: core
+order: 42
+requires: [desktop_i3]
+checks:
+  - name: sb-displays and the programs it uses are installed
+    command: |
+      test -x "$HOME/.local/bin/sb-displays" || { echo "sb-displays is not installed"; exit 1; }
+      for tool in xrandr xrdb xdpyinfo xsettingsd; do
+        command -v "$tool" >/dev/null || { echo "$tool is not installed"; exit 1; }
+      done
+    show: true
+    hint: "Run: sb apply -m displays"
+  - name: The layout is applied at every i3 login
+    command: grep -q sb-displays "$HOME/.xsessionrc" && test -f "$HOME/.config/i3/config.d/20-displays.conf"
+    hint: "Run: sb apply -m displays"
+  - name: The layout is in use in this session
+    command: |
+      status=$("$HOME/.local/bin/sb-displays" status 2>&1 | head -n 1)
+      echo "$status"
+      echo "$status" | grep -qF "in use now"
+    only_if: test -n "$DISPLAY" && test "$XDG_CURRENT_DESKTOP" = i3 && test -x "$HOME/.local/bin/sb-displays"
+    warn: true
+    show: true
+    hint: "Log out and back in, or try it first with: sb-displays preview"
+message: |
+  Monitors: the layout and scaling take effect at your next i3 login.
+  `sb-displays status` shows what you would get and `sb-displays preview` tries
+  it, undoing it unless you keep it. `sb-displays --help` explains how to describe
+  where each monitor stands, in ~/.config/sb-displays/config.toml.

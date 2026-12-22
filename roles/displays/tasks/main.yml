@@ -1,0 +1,57 @@
+---
+- name: Install the programs sb-displays uses
+  ansible.builtin.apt:
+    name: "{{ displays_packages }}"
+    state: present
+  become: true
+  when: sb_live
+
+- name: Create the directories for the monitor setup
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ sb_home }}/.local/bin"
+    - "{{ sb_home }}/.config/sb-displays"
+    - "{{ sb_home }}/.config/i3/config.d"
+  register: displays_dirs
+
+- name: Install sb-displays
+  ansible.builtin.copy:
+    src: sb-displays
+    dest: "{{ sb_home }}/.local/bin/sb-displays"
+    mode: "0755"
+  when: not (ansible_check_mode and displays_dirs is changed)
+
+- name: Describe this machine's monitors
+  ansible.builtin.template:
+    src: config.toml.j2
+    dest: "{{ sb_home }}/.config/sb-displays/config.toml"
+    mode: "0600"
+  when:
+    - displays_monitors | length > 0
+    - not (ansible_check_mode and displays_dirs is changed)
+
+# Nothing is applied to a running session: terminals that are already open would not
+# follow the new scale. It all takes effect at the next login.
+- name: Scale and arrange the monitors at login
+  ansible.builtin.blockinfile:
+    path: "{{ sb_home }}/.xsessionrc"
+    create: true
+    mode: "0644"
+    marker: "# {mark} sb displays"
+    block: |
+      # Before i3 starts, so that i3 and everything it opens begin at the right size.
+      if [ "$XDG_CURRENT_DESKTOP" = i3 ]; then
+      {% if displays_qt_theme | length > 0 %}
+        export QT_QPA_PLATFORMTHEME={{ displays_qt_theme }}   # fonts and colours for Qt apps
+      {% endif %}
+        timeout 20 "$HOME/.local/bin/sb-displays" apply || true
+      fi
+
+- name: Watch the monitors from i3
+  ansible.builtin.copy:
+    src: 20-displays.conf
+    dest: "{{ sb_home }}/.config/i3/config.d/20-displays.conf"
+    mode: "0644"
+  when: not (ansible_check_mode and displays_dirs is changed)

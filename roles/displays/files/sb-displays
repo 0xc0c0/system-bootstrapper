@@ -1,0 +1,690 @@
+#!/usr/bin/env python3
+"""Lay out and scale every monitor in an i3 (X11) session.
+
+X11 has one DPI for the whole desktop, and most apps cannot use a different one
+per monitor. So this sets that DPI to suit the densest monitor, and has the
+others draw a larger picture that the GPU shrinks to fit. Text, bars and windows
+then come out the same physical size on every screen.
+
+commands:
+  status    show the monitors found and the layout they would get
+  preview   apply the layout, then undo it unless you click "Keep it"
+  apply     apply the layout now
+  watch     keep running, and apply the layout again when a monitor needs it
+
+Settings are read from ~/.config/sb-displays/config.toml. Without that file,
+monitors keep their left-to-right order and get a scale from their pixel density.
+Each monitor has a section like this:
+
+  [[monitor]]
+  name = "ultrawide"
+  serial = "ABC123"   # as shown by "status"; or output = "DP-4"
+  x = 0               # where it stands on the desk, in millimetres from the
+  y = 250             # top left corner of the whole arrangement
+  scale = 1.15        # optional; 1 is 96 DPI
+  primary = true      # optional
+
+At login, ~/.xsessionrc runs "apply" just before i3 starts, so that i3 and all it
+opens begin at the right size. i3 then runs "watch".
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sb-displays/config.toml"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "sb-displays"
+XSETTINGS = RUNTIME / "xsettingsd.conf"
+
+BEZEL_MM = 20       # slack when deciding whether two monitors are neighbours
+SETTLE_SECONDS = 2  # quiet time to wait for after a burst of monitor events
+IDENTITY = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+
+class DisplayError(Exception):
+    """A problem worth showing to the user as one line, without a traceback."""
+
+
+def run(*cmd, stdin=None):
+    try:
+        done = subprocess.run(cmd, input=stdin, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise DisplayError(f"{cmd[0]} is not installed") from None
+    if done.returncode:
+        raise DisplayError(f"{cmd[0]} failed: {(done.stderr or done.stdout).strip()}")
+    return done.stdout
+
+
+# --- What is connected right now -------------------------------------------------
+
+@dataclass
+class Output:
+    """One video output as X reports it."""
+    name: str
+    connected: bool
+    primary: bool
+    rect: tuple | None   # (width, height, x, y) on the desktop; None when off
+    mode: str | None     # id of the mode in use
+    rotation: str
+    transform: list
+    filter: str
+    size_mm: tuple
+    serial: str
+    best: tuple | None   # (width, height, mode id) of the native resolution
+
+
+HEAD = re.compile(
+    r"(\S+) (connected|disconnected)( primary)?"
+    r"(?: (\d+)x(\d+)\+(\d+)\+(\d+) \((0x[0-9a-f]+)\) (normal|left|inverted|right))?"
+    r".*?(?:(\d+)mm x (\d+)mm)?$", re.M)
+MODE = re.compile(
+    r"^  (\d+)x(\d+) \((0x[0-9a-f]+)\)\s+[\d.]+MHz(.*)\n.*\n\s+v:.*?([\d.]+)Hz", re.M)
+
+
+def read_edid(block):
+    """The data block a monitor describes itself with; empty if there is none."""
+    found = re.search(r"EDID:\s*\n((?:\t\t[0-9a-f]{32}\n)+)", block)
+    return bytes.fromhex(found[1]) if found else b""
+
+
+def edid_size(edid):
+    """Width and height in mm, from the timing of the native resolution."""
+    if len(edid) < 128 or edid[54:56] == b"\0\0":
+        return 0, 0
+    return edid[66] | (edid[68] & 0xF0) << 4, edid[67] | (edid[68] & 0x0F) << 8
+
+
+def edid_serial(edid):
+    """The serial number in the EDID's text field. Unlike the numeric one, it
+    differs between two monitors of the same model."""
+    for at in (54, 72, 90, 108):
+        if edid[at:at + 4] == b"\0\0\0\xff":
+            return edid[at + 5:at + 18].split(b"\n")[0].decode("ascii", "replace").strip()
+    return ""
+
+
+def native_mode(block):
+    """The preferred resolution, at its highest refresh rate."""
+    modes = [m for m in MODE.findall(block) if "Interlace" not in m[3]]
+    if not modes:
+        return None
+    want = next((m for m in modes if "+preferred" in m[3]), modes[0])
+    best = max((m for m in modes if m[:2] == want[:2]), key=lambda m: float(m[4]))
+    return int(best[0]), int(best[1]), best[2]
+
+
+def read_outputs(probe=True):
+    """Every video output. With probe off, X answers from what it already knows
+    instead of asking the monitors, which could wake sleeping ones."""
+    command = ["xrandr", "--verbose"] + ([] if probe else ["--current"])
+    outputs = []
+    for block in re.split(r"^(?=\S+ (?:dis)?connected)", run(*command), flags=re.M)[1:]:
+        head = HEAD.match(block)
+        matrix = re.search(r"Transform:((?:\s+-?[\d.]+){9})", block)
+        filt = re.search(r"filter:[ \t]*(\w*)", block)
+        edid = read_edid(block)
+        outputs.append(Output(
+            name=head[1],
+            connected=head[2] == "connected",
+            primary=bool(head[3]),
+            rect=tuple(int(v) for v in head.group(4, 5, 6, 7)) if head[4] else None,
+            mode=head[8],
+            rotation=head[9] or "normal",
+            transform=[float(v) for v in matrix[1].split()] if matrix else IDENTITY,
+            filter=filt[1] if filt else "",
+            # xrandr leaves the size out while a monitor is not showing a picture.
+            size_mm=(int(head[10]), int(head[11])) if head[10] else edid_size(edid),
+            serial=edid_serial(edid),
+            best=native_mode(block),
+        ))
+    return outputs
+
+
+# --- Working out the layout --------------------------------------------------------
+
+@dataclass
+class Placed:
+    """A monitor with its place on the desk (mm) and on the desktop (pixels)."""
+    output: Output
+    name: str
+    scale: float
+    x_mm: float
+    y_mm: float
+    w_mm: float
+    h_mm: float
+    w: int = 0
+    h: int = 0
+    x: int = 0
+    y: int = 0
+
+    @property
+    def ratio(self):
+        return self.w / self.output.best[0]
+
+
+def load_config(path):
+    try:
+        config = tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except tomllib.TOMLDecodeError as error:
+        raise DisplayError(f"{path}: {error}") from None
+    for number, entry in enumerate(config.get("monitor", []), 1):
+        if not {"serial", "output"} & entry.keys():
+            raise DisplayError(f"{path}: monitor {number} needs a serial or an output")
+        for key in ("x", "y"):
+            if key not in entry:
+                raise DisplayError(f"{path}: monitor {number} needs {key}, in millimetres")
+    return config
+
+
+def physical_size(output):
+    """Width and height in mm, assuming 96 DPI if the monitor doesn't say."""
+    width, height = output.size_mm
+    if width < 100 or height < 100:
+        return output.best[0] * 25.4 / 96, output.best[1] * 25.4 / 96
+    return width, height
+
+
+def automatic_scale(output):
+    dpi = output.best[0] / physical_size(output)[0] * 25.4
+    return max(1.0, round(dpi / 96 / 0.05) * 0.05)
+
+
+def plan(outputs, config):
+    """Return the desktop scale and where each connected monitor goes."""
+    usable = [o for o in outputs if o.connected and o.best]
+    if not usable:
+        raise DisplayError("no usable monitors found")
+
+    entries = config.get("monitor", [])
+    placed, strangers = [], []
+    for output in usable:
+        entry = next((e for e in entries if e.get("serial", output.serial) == output.serial
+                      and e.get("output", output.name) == output.name), None)
+        if entry is None:
+            strangers.append(output)
+            continue
+        placed.append(Placed(output, entry.get("name", output.name),
+                             entry.get("scale") or automatic_scale(output),
+                             entry["x"], entry["y"], *physical_size(output)))
+
+    # Monitors the config doesn't mention go in a row to the right of the rest.
+    edge = max((p.x_mm + p.w_mm for p in placed), default=0)
+    for output in sorted(strangers, key=lambda o: o.rect[2] if o.rect else 1 << 20):
+        size = physical_size(output)
+        placed.append(Placed(output, output.name, automatic_scale(output), edge, 0, *size))
+        edge += size[0]
+
+    # The configured scales count even for absent monitors, so the DPI stays put
+    # when one is unplugged and running apps don't need restarting.
+    scale = max([e["scale"] for e in entries if "scale" in e] or [p.scale for p in placed])
+    for p in placed:
+        ratio = max(1.0, scale / p.scale)
+        p.w, p.h = round(p.output.best[0] * ratio), round(p.output.best[1] * ratio)
+
+    # Neighbours are butted together exactly, so there is no gap for the mouse to
+    # get stuck in. Anything else is placed by its distance on the desk.
+    per_mm = sum(p.w / p.w_mm for p in placed) / len(placed)
+    done = []
+    for p in sorted(placed, key=lambda p: p.x_mm):
+        left = [q for q in done if q.x_mm + q.w_mm <= p.x_mm + BEZEL_MM
+                and q.y_mm < p.y_mm + p.h_mm and p.y_mm < q.y_mm + q.h_mm]
+        p.x = max((q.x + q.w for q in left), default=round(p.x_mm * per_mm))
+        done.append(p)
+    done = []
+    for p in sorted(placed, key=lambda p: p.y_mm):
+        above = [q for q in done if q.y_mm + q.h_mm <= p.y_mm + BEZEL_MM
+                 and q.x_mm < p.x_mm + p.w_mm and p.x_mm < q.x_mm + q.w_mm]
+        p.y = max((q.y + q.h for q in above), default=round(p.y_mm * per_mm))
+        done.append(p)
+
+    left, top = min(p.x for p in placed), min(p.y for p in placed)
+    for p in placed:
+        p.x, p.y = p.x - left, p.y - top
+    for i, p in enumerate(placed):
+        for q in placed[:i]:
+            if p.x < q.x + q.w and q.x < p.x + p.w and p.y < q.y + q.h and q.y < p.y + p.h:
+                raise DisplayError(f"the config puts {q.name} and {p.name} on top of each other")
+
+    wanted = next((e for e in entries if e.get("primary")), {})
+    main = (next((p for p in placed if wanted and p.name == wanted.get("name", p.output.name)
+                  and wanted.get("serial", p.output.serial) == p.output.serial), None)
+            or next((p for p in placed if p.output.primary), placed[0]))
+    return scale, placed, main
+
+
+# --- Windows -------------------------------------------------------------------------
+
+def i3_running():
+    return subprocess.run(["i3-msg", "-t", "get_version"], capture_output=True).returncode == 0
+
+
+def i3_alive():
+    """Whether i3 answers, allowing for the moment it is away while restarting."""
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if i3_running():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def i3_windows():
+    """Every window except bars, as {X window id: is it focused}."""
+    found = {}
+
+    def walk(node):
+        if node.get("type") == "dockarea":
+            return
+        if node.get("window"):
+            found[node["window"]] = node.get("focused", False)
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            walk(child)
+
+    walk(json.loads(run("i3-msg", "-t", "get_tree")))
+    return found
+
+
+def focused_window():
+    return next((window for window, focused in i3_windows().items() if focused), None)
+
+
+def focus(window):
+    """Moving monitors around leaves the mouse, and so the focus, somewhere else.
+    Put it back. The window may have been closed since, which is fine."""
+    if window:
+        subprocess.run(["i3-msg", f"[id={window}] focus"], capture_output=True)
+
+
+SAMPLE = """#!/bin/sh
+printf '%s\\n' '{name}' '' 'New windows look like this on this monitor.' \\
+    'The quick brown fox jumps over the lazy dog.' '0123456789  il1I  O0  {{}}[]()  ;:,.'
+while [ -e '{flag}' ]; do sleep 0.3; done
+"""
+
+
+def open_samples(placed):
+    """Open a new terminal on each monitor. Terminals that were already open keep
+    their old size, so they cannot show what the new scale looks like."""
+    flag = RUNTIME / "samples"
+    flag.touch()
+    for p in placed:
+        script = RUNTIME / f"sample-{p.output.name}"
+        script.write_text(SAMPLE.format(name=p.name, flag=flag))
+        script.chmod(0o700)
+        before = i3_windows().keys()
+        run("i3-msg", f"focus output {p.output.name}")
+        subprocess.Popen(["i3-sensible-terminal", "-e", str(script)], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if new := i3_windows().keys() - before:
+                run("i3-msg", f"[id={new.pop()}] floating enable, "
+                              f"resize set {p.w * 45 // 100} px {p.h * 35 // 100} px, move position center")
+                break
+            time.sleep(0.1)
+
+
+# --- Applying it ---------------------------------------------------------------------
+
+def dpi_for(scale):
+    return round(scale * 96)   # Qt ignores a fractional Xft.dpi
+
+
+def xrandr_args(scale, placed, main, outputs):
+    args = ["xrandr", "--dpi", str(dpi_for(scale))]
+    for p in placed:
+        args += ["--output", p.output.name, "--mode", p.output.best[2], "--rotate", "normal",
+                 "--pos", f"{p.x}x{p.y}", "--scale-from", f"{p.w}x{p.h}"]
+        if p is main:
+            args.append("--primary")
+    used = {p.output.name for p in placed}
+    for o in outputs:
+        if o.rect and o.name not in used:
+            args += ["--output", o.name, "--off"]
+    return args
+
+
+def screen_mm():
+    found = re.search(r"dimensions:\s+(\d+)x(\d+) pixels \((\d+)x(\d+) millimeters\)", run("xdpyinfo"))
+    return tuple(int(v) for v in found.groups())
+
+
+def current_dpi():
+    """The DPI apps and i3 see now: Xft.dpi, or else what the X server reports."""
+    found = re.search(r"^Xft\.dpi:\s*(\d+)", run("xrdb", "-query"), re.M)
+    if found:
+        return int(found[1])
+    _, height, _, height_mm = screen_mm()
+    return height * 25.4 / height_mm
+
+
+def xsettingsd_pid():
+    """Our own xsettingsd, if it is running."""
+    try:
+        pid = int((RUNTIME / "xsettingsd.pid").read_text())
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return None
+    return pid if str(XSETTINGS).encode() in cmdline else None
+
+
+def set_xsettings(text):
+    """Publish these settings to running GTK apps and browsers; None stops it."""
+    pid = xsettingsd_pid()
+    if text is None:
+        if pid:
+            os.kill(pid, signal.SIGTERM)
+        XSETTINGS.unlink(missing_ok=True)
+        return
+    XSETTINGS.write_text(text)
+    if pid:
+        os.kill(pid, signal.SIGHUP)
+        return
+    try:
+        daemon = subprocess.Popen(["xsettingsd", "-c", str(XSETTINGS)], start_new_session=True,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise DisplayError("xsettingsd is not installed") from None
+    (RUNTIME / "xsettingsd.pid").write_text(str(daemon.pid))
+
+
+def nvidia_mode():
+    return run("nvidia-settings", "--no-config", "-t", "-q", "CurrentMetaMode").split("::", 1)[1].strip()
+
+
+def set_nvidia_mode(mode):
+    run("nvidia-settings", "--no-config", "-a", f"CurrentMetaMode={mode}")
+
+
+def set_nvidia_filter(placed, method):
+    """Use one of NVIDIA's own resampling filters on the monitors being shrunk."""
+    mode = nvidia_mode()
+    for p in placed:
+        if p.ratio > 1:
+            spot = re.escape(f" +{p.x}+{p.y} {{")
+            mode = re.sub(f"({spot}[^}}]*)}}", rf"\1, ResamplingMethod={method}}}", mode)
+    set_nvidia_mode(mode)
+
+
+def apply(config, scale, placed, main, outputs):
+    in_i3 = i3_running()   # not at login, where the layout is applied first
+    before, dpi = current_dpi(), dpi_for(scale)
+    window = focused_window() if in_i3 else None
+    run(*xrandr_args(scale, placed, main, outputs))
+    if config.get("filter", "bilinear") != "bilinear" and any(p.ratio > 1 for p in placed):
+        set_nvidia_filter(placed, config["filter"])
+
+    cursor = round(config.get("cursor_size", 24) * scale)
+    resources = f"Xft.dpi: {dpi}\nXcursor.size: {cursor}\n"
+    xsettings = (f"Xft/DPI {dpi * 1024}\nGdk/UnscaledDPI {dpi * 1024}\n"
+                 f"Gdk/WindowScalingFactor 1\nGtk/CursorThemeSize {cursor}\n")
+    if theme := config.get("cursor_theme"):
+        resources += f"Xcursor.theme: {theme}\n"
+        xsettings += f'Gtk/CursorThemeName "{theme}"\n'
+    run("xrdb", "-nocpp", "-merge", "-", stdin=resources)
+    set_xsettings(xsettings)
+    if in_i3:
+        restart_i3_if_needed(before, dpi)
+        focus(window)
+
+
+def restart_i3_if_needed(before, after):
+    """i3 and its bar only read the DPI when they start. An in-place restart keeps
+    every window where it is; skip it when the difference would hardly show."""
+    if abs(before - after) / after > 0.1:
+        subprocess.run(["i3-msg", "restart"], capture_output=True)   # i3 hangs up instead of replying
+        if not i3_alive():
+            raise DisplayError("i3 did not come back after restarting")
+
+
+def is_applied(scale, placed, main, outputs):
+    used = {p.output.name for p in placed}
+    return (all(p.output.rect == (p.w, p.h, p.x, p.y) and p.output.mode == p.output.best[2] for p in placed)
+            and not any(o.rect for o in outputs if o.name not in used)
+            and main.output.primary and xsettingsd_pid() is not None
+            and re.search(rf"^Xft\.dpi:\s*{dpi_for(scale)}$", run("xrdb", "-query"), re.M) is not None)
+
+
+# --- Commands ------------------------------------------------------------------------
+
+def cmd_status(config, _args):
+    outputs = read_outputs()
+    scale, placed, main = plan(outputs, config)
+    width, height = max(p.x + p.w for p in placed), max(p.y + p.h for p in placed)
+    state = "in use now" if is_applied(scale, placed, main, outputs) else "not applied"
+    print(f"Desktop {width}x{height} at {dpi_for(scale)} DPI ({scale:.2f}x), {state}")
+    for p in sorted(placed, key=lambda p: (p.x, p.y)):
+        how = "sharp, 1:1" if p.ratio == 1 else f"drawn at {p.w}x{p.h}, shrunk {p.ratio:.3g}x"
+        print(f"  {p.name:<12} {p.output.name:<6} {p.output.best[0]}x{p.output.best[1]}  "
+              f"looks like {p.scale:.2f}x  at {p.x},{p.y}  {how}{'  primary' if p is main else ''}"
+              f"  serial {p.output.serial or 'unknown'}")
+
+
+def cmd_apply(config, _args):
+    outputs = read_outputs()
+    layout = plan(outputs, config)
+    if not is_applied(*layout, outputs):
+        apply(config, *layout, outputs)
+
+
+@dataclass
+class Snapshot:
+    """Everything needed to undo a preview, captured before anything changes."""
+    outputs: list
+    size_mm: tuple
+    resources: str
+    xsettings: str | None
+    dpi: float
+    nvidia: str | None   # only when a special filter was already in use
+    window: int | None   # the one that had the focus
+
+
+def take_snapshot(outputs):
+    try:
+        nvidia = nvidia_mode()
+    except (DisplayError, IndexError):
+        nvidia = None
+    return Snapshot(outputs, screen_mm()[2:], run("xrdb", "-query"),
+                    XSETTINGS.read_text() if xsettingsd_pid() else None, current_dpi(),
+                    nvidia if nvidia and "ResamplingMethod" in nvidia else None, focused_window())
+
+
+def restore(saved, applied_dpi):
+    args = ["xrandr", "--fbmm", "{}x{}".format(*saved.size_mm)]
+    for o in saved.outputs:
+        if o.rect:
+            matrix = "none" if o.transform == IDENTITY else ",".join(map(str, o.transform))
+            args += ["--output", o.name, "--mode", o.mode, "--rotate", o.rotation,
+                     "--pos", f"{o.rect[2]}x{o.rect[3]}", "--transform", matrix]
+            if o.filter:
+                args += ["--filter", o.filter]
+            if o.primary:
+                args.append("--primary")
+        elif o.connected:
+            args += ["--output", o.name, "--off"]
+    steps = [lambda: run(*args),
+             lambda: run("xrdb", "-nocpp", "-load", "-", stdin=saved.resources),
+             lambda: set_xsettings(saved.xsettings),
+             lambda: restart_i3_if_needed(applied_dpi, saved.dpi),
+             lambda: focus(saved.window)]
+    if saved.nvidia:
+        steps.insert(1, lambda: set_nvidia_mode(saved.nvidia))
+    problems = []
+    for step in steps:
+        try:
+            step()
+        except (DisplayError, OSError) as error:   # still undo everything else
+            problems.append(str(error))
+    if problems:
+        raise DisplayError("could not undo everything: " + "; ".join(problems))
+
+
+def cmd_preview(config, args):
+    if args.filter:
+        config["filter"] = args.filter
+    outputs = read_outputs()
+    layout = plan(outputs, config)
+    saved = take_snapshot(outputs)
+    differs = not is_applied(*layout, outputs)
+    # Terminals opened before the settings service was running never follow a new DPI.
+    stale = saved.xsettings is None
+    keep, undo, log = RUNTIME / "keep", RUNTIME / "undo", RUNTIME / "preview.log"
+    keep.unlink(missing_ok=True)
+    undo.unlink(missing_ok=True)
+
+    print(f'Applying for {args.seconds} seconds. Click "Keep it" in the bar at the top of the screen to keep it.',
+          flush=True)
+    worker = os.fork()
+    if worker == 0:
+        # A session of its own, so closing this terminal cannot stop the undo.
+        os.setsid()
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(number, lambda *_: sys.exit(1))
+        null, out = os.open(os.devnull, os.O_RDONLY), os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.dup2(null, 0), os.dup2(out, 1), os.dup2(out, 2)
+        kept, bar, code = False, None, 1
+        try:
+            try:
+                apply(config, *layout, outputs)
+                try:
+                    open_samples(layout[1])
+                except (DisplayError, OSError, ValueError) as error:   # nice to have, not essential
+                    print(f"no sample terminals: {error}", flush=True)
+                focus(saved.window)
+                bar = subprocess.Popen([
+                    "i3-nagbar", "-t", "warning", "-f", "pango:monospace 12",
+                    "-m", ("Judge by the new terminals: ones you already had open stay small until reopened. "
+                           if stale else "")
+                          + f"Keep this layout? It will be undone in {args.seconds} seconds.",
+                    "-B", "Keep it", f"touch '{keep}'", "-B", "Undo now", f"touch '{undo}'"])
+                deadline = time.monotonic() + args.seconds
+                while time.monotonic() < deadline and not keep.exists() and not undo.exists():
+                    time.sleep(0.2)
+                kept = keep.exists()
+                code = 0 if kept else 3
+            finally:
+                (RUNTIME / "samples").unlink(missing_ok=True)   # the sample terminals close themselves
+                if bar:
+                    bar.terminate()
+                if not kept:
+                    restore(saved, dpi_for(layout[0]))
+        except BaseException as error:
+            print(error or type(error).__name__, flush=True)
+            code = 1
+        os._exit(code)
+
+    code = os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1])
+    if code == 0:
+        print("Kept." + (" Reopen any terminals that look too small." if stale else ""))
+        if args.filter:
+            print(f"The filter only lasts until you log out. To keep it, put this line at the top of {args.config}:\n"
+                  f'filter = "{args.filter}"')
+    elif code == 3:
+        print("Undone. Your monitors are back to how they were.")
+        if differs:
+            print(f"{args.config} still has the settings you just tried, and the next login will use them.")
+    else:
+        raise DisplayError(f"the preview failed and was undone: {log.read_text().strip()}")
+
+
+def monitors_asleep():
+    return re.search(r"Monitor is (?!On)", run("xset", "q")) is not None
+
+
+def reapply(config_path):
+    try:
+        cmd_apply(load_config(config_path), None)
+    except DisplayError as error:
+        print(f"sb-displays: {error}", file=sys.stderr, flush=True)
+
+
+def showing(output):
+    """Which monitor an output has and what it displays, to notice when that changes."""
+    return (output.serial, output.rect, output.mode, output.transform) if output.rect else None
+
+
+def cmd_watch(_config, args):
+    lock = open(RUNTIME / "watch.lock", "w")
+    deadline = time.monotonic() + 10   # the watcher of the previous login may still be leaving
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                return   # one is already running
+            time.sleep(0.5)
+
+    # A DisplayPort monitor that is off or asleep looks unplugged, but X keeps its
+    # place, so its windows stay put and it normally just carries on when it returns.
+    # Apply the layout only for one that is new or came back without its settings.
+    # Anything else is a choice somebody made, such as undoing a preview.
+    known, away = {}, set()
+
+    def look():
+        now = {o.name: showing(o) for o in read_outputs(probe=False) if o.connected}
+        away.update(known.keys() - now.keys())
+        return now
+
+    def settle():
+        now = look()
+        if any(name not in known or (name in away and now[name] != known[name]) for name in now):
+            while monitors_asleep():   # applying it would wake them
+                time.sleep(SETTLE_SECONDS)
+            reapply(args.config)
+            now = look()
+        away.difference_update(now)
+        known.update(now)
+
+    while i3_alive():
+        # Subscribe before looking, so no change slips in between the two.
+        events = subprocess.Popen(["i3-msg", "-t", "subscribe", "-m", '["output"]'],
+                                  stdout=subprocess.PIPE, bufsize=0)
+        settle()
+        while os.read(events.stdout.fileno(), 65536):
+            look()   # at once, because a monitor may be gone only briefly
+            while select.select([events.stdout], [], [], SETTLE_SECONDS)[0]:
+                if not os.read(events.stdout.fileno(), 65536):
+                    break
+                look()
+            settle()
+        events.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="sb-displays", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", type=Path, default=CONFIG, help="settings file to use")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    commands.add_parser("status").set_defaults(run=cmd_status)
+    preview = commands.add_parser("preview")
+    preview.add_argument("--seconds", type=int, default=60, help="how long before it is undone (default 60)")
+    preview.add_argument("--filter", help="shrink filter to try, e.g. BicubicTriangular (NVIDIA only)")
+    preview.set_defaults(run=cmd_preview)
+    commands.add_parser("apply").set_defaults(run=cmd_apply)
+    commands.add_parser("watch").set_defaults(run=cmd_watch)
+    args = parser.parse_args()
+    try:
+        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            raise DisplayError("this is a Wayland session; sb-displays is for i3 on X11")
+        RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
+        args.run(load_config(args.config), args)
+    except DisplayError as error:
+        sys.exit(f"sb-displays: {error}")
+
+
+if __name__ == "__main__":
+    main()

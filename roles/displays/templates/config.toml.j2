@@ -1,0 +1,13 @@
+# Managed by system-bootstrapper (displays module) from the displays_* settings;
+# edits here are overwritten. Try a change with: sb-displays preview
+cursor_size = {{ displays_cursor_size }}
+{% if displays_cursor_theme | length > 0 %}
+cursor_theme = {{ displays_cursor_theme | to_json }}
+{% endif %}
+{% for monitor in displays_monitors %}
+
+[[monitor]]
+{% for key, value in monitor.items() %}
+{{ key }} = {{ value | to_json }}
+{% endfor %}
+{% endfor %}
