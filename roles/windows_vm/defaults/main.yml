@@ -16,5 +16,5 @@ windows_vm_locale: en-US
 windows_vm_timezone: ""
 windows_vm_disk_bus: virtio    # "sata" needs no driver during Setup, at some cost in speed
 windows_vm_nic_model: virtio   # "e1000e" needs no driver
-windows_vm_boot_key_seconds: 20
+windows_vm_boot_key_seconds: 30   # how long Enter is pressed at "Press any key to boot from CD"
 windows_vm_virtio_url: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso

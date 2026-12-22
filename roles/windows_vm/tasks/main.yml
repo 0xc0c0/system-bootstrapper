@@ -129,6 +129,17 @@
         - sb_live
         - windows_vm_unattended
 
+    # It holds the first password. libvirt hands the file to QEMU when the VM starts.
+    - name: Keep the answer file ISO private
+      ansible.builtin.file:
+        path: "{{ windows_vm_unattend_iso }}"
+        mode: "0600"
+      become: true
+      when:
+        - sb_live
+        - windows_vm_unattended
+        - not ansible_check_mode
+
     - name: Create the virtual disk
       ansible.builtin.command:
         argv: [qemu-img, create, -f, qcow2, "{{ windows_vm_disk }}", "{{ windows_vm_disk_gb | int }}G"]

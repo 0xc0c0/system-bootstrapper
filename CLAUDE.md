@@ -23,6 +23,8 @@ the user-facing description; this file is what to know before changing the code.
 - `roles/<name>/`: one module. `module.yml` is read by `sb` only; Ansible ignores it.
   `roles/common/` has shared task files and no `module.yml`, so it is not a module.
 - `plugins/callback/sb_report.py`: writes task results to a file `sb` reads.
+- `plugins/callback/sb_stdout.py`: Ansible's default output minus the playbook's own
+  bookkeeping, with a MODULE banner per module and a status line for the running task.
 - Handlers run at the end of their own module (`tasks/module.yml` flushes them), also
   when the module failed, so a changed file is never left without its follow-up.
 - To tell the user something from a role, use `ansible.builtin.debug`. `sb` lists

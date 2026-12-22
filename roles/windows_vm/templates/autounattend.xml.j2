@@ -14,18 +14,28 @@
     <!-- The virtio driver ISO is the second CD drive, which Setup sees as E:. -->
     <component name="Microsoft-Windows-PnpCustomizationsWinPE" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <DriverPaths>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="1">
-          <Path>E:\viostor\w11\amd64</Path>
+{% for letter in windows_vm_driver_letters %}
+{% set drive = loop %}
+{% for driver in windows_vm_drivers %}
+        <PathAndCredentials wcm:action="add" wcm:keyValue="{{ drive.index0 * (windows_vm_drivers | length) + loop.index }}">
+          <Path>{{ letter }}:\{{ driver }}\w11\amd64</Path>
         </PathAndCredentials>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="2">
-          <Path>E:\vioscsi\w11\amd64</Path>
-        </PathAndCredentials>
-        <PathAndCredentials wcm:action="add" wcm:keyValue="3">
-          <Path>E:\NetKVM\w11\amd64</Path>
-        </PathAndCredentials>
+{% endfor %}
+{% endfor %}
       </DriverPaths>
     </component>
     <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+      <!-- A second way to the storage driver, in case the driver CD is not E: after all:
+           look for it under the neighbouring letters and load it by hand, before the
+           disk is partitioned. Without that driver Setup finds no disk. -->
+      <RunSynchronous>
+{% for driver in windows_vm_storage_drivers %}
+        <RunSynchronousCommand wcm:action="add">
+          <Order>{{ loop.index }}</Order>
+          <Path>cmd.exe /c "(for %d in ({{ windows_vm_probe_letters | join(' ') }}) do if exist %d:\{{ driver }}\w11\amd64\{{ driver }}.inf drvload %d:\{{ driver }}\w11\amd64\{{ driver }}.inf) &amp; exit /b 0"</Path>
+        </RunSynchronousCommand>
+{% endfor %}
+      </RunSynchronous>
       <DiskConfiguration>
         <Disk wcm:action="add">
           <DiskID>0</DiskID>
