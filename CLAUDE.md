@@ -54,7 +54,8 @@ the user-facing description; this file is what to know before changing the code.
 ```sh
 python3 -m unittest discover -s tests                 # static; no Ansible needed
 python3 -m unittest discover -s roles/displays/tests  # sb-displays with stand-in commands (40 s)
-tests/scratch-run.sh        # dry run, apply, apply again, and a failing module, in a scratch tree
+tests/scratch-run.sh        # dry run, apply, apply again, and a failing module, in a scratch tree;
+                            # with virt-install present, also the Windows VM definition
 ./sb plan --no-sudo         # dry run against the real machine without sudo
 ./sb check                  # read-only checks
 ```

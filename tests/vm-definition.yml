@@ -1,0 +1,18 @@
+---
+# Used by tests/scratch-run.sh: writes the virt-install command line that the
+# windows_vm module would run, so it can be tried on libvirt's test driver.
+- name: Render the Windows VM command line
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    sb_user: tester
+  vars_files:
+    - ../roles/windows_vm/defaults/main.yml
+    - ../roles/windows_vm/vars/main.yml
+  tasks:
+    - name: Write the virt-install arguments
+      ansible.builtin.copy:
+        content: "{{ windows_vm_argv | to_json }}"
+        dest: "{{ out }}"
+        mode: "0600"

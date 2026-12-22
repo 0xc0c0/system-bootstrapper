@@ -5,6 +5,8 @@
 #   2. Applying every module must succeed.
 #   3. Applying again must change nothing, which is what "idempotent" means here.
 #   4. A module that fails must not stop later modules, and handlers must still run.
+#   5. Where virt-install and xorriso are installed: the Windows answer file packs into
+#      an ISO, and the VM definition comes out as designed on libvirt's test driver.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
 # cloned). Uses no sudo and touches nothing outside the scratch directory: package
@@ -86,10 +88,27 @@ play keep-going vars-keep-going.json
 keep_going_rc=$?
 set -e
 
-python3 - "$work" "$root" "$keep_going_rc" <<'PY'
-import json, os, sys
+vm_stage=skipped
+if command -v virt-install >/dev/null && command -v xorriso >/dev/null; then
+  echo "== 5. Windows VM: answer ISO and VM definition"
+  vm_stage=run
+  mkdir -p "$work/vm"
+  : > "$work/vm/sb-win11-windows.iso"
+  : > "$work/vm/virtio-win.iso"
+  : > "$work/vm/win11.qcow2"
+  # The same options the module passes to xorriso.
+  xorriso -as mkisofs -quiet -J -r -V SBUNATTEND -o "$work/vm/sb-win11-unattend.iso" \
+    "$root/var/lib/libvirt/sb/win11/autounattend.xml" 2>/dev/null
+  ANSIBLE_CONFIG="$repo/ansible.cfg" ANSIBLE_STDOUT_CALLBACK=default \
+    ansible-playbook tests/vm-definition.yml --extra-vars "out=$work/vm/argv.json" >/dev/null
+else
+  echo "== 5. skipped: virt-install or xorriso is not installed"
+fi
+
+python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" <<'PY'
+import json, os, subprocess, sys
 import xml.etree.ElementTree as ET
-work, root, keep_going_rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
+work, root, keep_going_rc, vm_stage = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 
 def load(name):
     with open(f"{work}/report-{name}.jsonl") as handle:
@@ -161,10 +180,49 @@ expected = {
 if handler_owner != expected:
     problems.append(f"KEEP-GOING   handlers were recorded as {handler_owner}")
 
+# Stage 5: the answer ISO must hold the file under the name Windows looks for, and the
+# VM definition must have the devices in the designed order. libvirt's test driver
+# does not model the q35 machine type or UEFI, so those two options are left out here.
+if vm_stage == "run":
+    with open(f"{work}/vm/sb-win11-unattend.iso", "rb") as handle:
+        if "autounattend.xml".encode("utf-16-be") not in handle.read():   # the Joliet name
+            problems.append("VM   the answer ISO does not hold autounattend.xml under that name")
+    with open(f"{work}/vm/argv.json") as handle:
+        argv = json.load(handle)
+    command = [arg.replace("/var/lib/libvirt/images/", f"{work}/vm/")
+                  .replace("--connect=qemu:///system", "--connect=test:///default")
+               for arg in argv if not arg.startswith(("--machine=", "--boot="))]
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode != 0:
+        problems.append(f"VM   virt-install refused the options: {done.stderr.strip().splitlines()[-1]}")
+    else:
+        domain = ET.fromstring(done.stdout)
+        disks = [(d.find("target").get("dev"), d.find("target").get("bus"), d.get("device"),
+                  d.find("source").get("file").rsplit("/", 1)[-1],
+                  d.find("boot").get("order") if d.find("boot") is not None else None)
+                 for d in domain.iterfind("devices/disk")]
+        wanted = [
+            ("vda", "virtio", "disk", "win11.qcow2", "1"),
+            ("sda", "sata", "cdrom", "sb-win11-windows.iso", "2"),     # D: in Windows Setup
+            ("sdb", "sata", "cdrom", "virtio-win.iso", None),          # E:, named in the answer file
+            ("sdc", "sata", "cdrom", "sb-win11-unattend.iso", None),
+        ]
+        if disks != wanted:
+            problems.append(f"VM   the drives came out as {disks}")
+        tpm = domain.find("devices/tpm")
+        if tpm is None or tpm.get("model") != "tpm-crb" or tpm.find("backend").get("version") != "2.0":
+            problems.append("VM   no TPM 2.0 device in the definition")
+        if domain.find("devices/interface/model").get("type") != "virtio":
+            problems.append("VM   the network card is not virtio")
+        if domain.findtext("memory") != str(16 * 1024 * 1024):
+            problems.append(f"VM   memory came out as {domain.findtext('memory')} KiB")
+
 for problem in problems:
     print(problem)
 if problems:
     sys.exit(1)
 print("keep-going: the failure was reported, later modules and all handlers ran")
+if vm_stage == "run":
+    print("windows vm: the answer ISO and the VM definition are as designed (q35 and UEFI not covered)")
 print("All stages passed. Scratch tree left in", work)
 PY
