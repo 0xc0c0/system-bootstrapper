@@ -15,6 +15,9 @@
 #      A VM that runs is left alone; one that is off and still empty is built again,
 #      but only if this module defined it; one that holds Windows is never touched.
 #   7. Answering no to "Turn IPv6 off" after a yes must undo it, and only once.
+#   8. Where i3 is installed: an i3 key for the Windows VM that the user's config binds
+#      already, here in a file it includes, must not be set up, on a second run either.
+#      A free one must, and answering with no key must take it away again.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
 # cloned). Uses no sudo and touches nothing outside the scratch directory: package
@@ -58,6 +61,8 @@ json.dump({**common, "sb_modules": ["network"], "network_disable_ipv6": False},
           open(f"{work}/vars-ipv6-on.json", "w"))
 json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
           open(f"{work}/vars-keep-going.json", "w"))
+json.dump({**common, "sb_modules": ["windows_vm"], "windows_vm_iso": f"{work}/windows.iso",
+           "windows_vm_password": "scratch & <test>"}, open(f"{work}/vars-vm-key.json", "w"))
 # Stage 6 runs the module as on a real system (no sb_root), so every path it uses is
 # given here, inside the scratch tree. The connection address is the harmless test
 # driver in case a real virsh is ever reached.
@@ -66,6 +71,7 @@ vm_build = {
     "sb_needs_root": False,
     "windows_vm_connect": "test:///default",
     "windows_vm_packages": [],           # apt needs root; the stage needs xorriso installed
+    "windows_vm_rdp_packages": [],
     "windows_vm_images": f"{work}/vm-build/images",
     "windows_vm_work_dir": f"{work}/vm-build/work",
     "windows_vm_iso": f"{work}/windows.iso",
@@ -82,13 +88,15 @@ json.dump({**vm_build, "windows_vm_disk_gb": 2}, open(f"{work}/vars-vm-rebuild.j
 PY
 
 # Every per-user location is pointed into the scratch home, so nothing that honours
-# XDG_* or GNUPGHOME can reach the real one.
+# XDG_* or GNUPGHOME can reach the real one. No desktop is named, so no handler talks
+# to the session this is started from.
 #   play <report-name> <vars-file> [ansible-playbook options...]
 play() {
   local name="$1" vars="$2"
   shift 2
   HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
     XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" GNUPGHOME="$home/.gnupg" \
+    XDG_CURRENT_DESKTOP= \
     ANSIBLE_CONFIG="$repo/ansible.cfg" ANSIBLE_CALLBACKS_ENABLED=sb_report \
     ANSIBLE_ROLES_PATH="$repo/roles:$repo/tests/roles" \
     ANSIBLE_LOCAL_TEMP="$work/ansible-tmp" ANSIBLE_REMOTE_TEMP="$work/ansible-tmp" \
@@ -205,12 +213,41 @@ cp "$root/etc/default/grub" "$work/grub-ipv6-off"
 play ipv6-on-1 vars-ipv6-on.json
 play ipv6-on-2 vars-ipv6-on.json
 
-python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" "$vm_noboot_rc" "$vm_badname_rc" <<'PY'
+key_stage=skipped
+key_file="$home/.config/i3/config.d/30-windows-vm.conf"
+if command -v i3 >/dev/null && [ -f "$home/.config/i3/config" ]; then
+  echo "== 8. An i3 key for the Windows VM that is taken, then one that is free, then none"
+  key_stage=run
+  rm -f "$key_file"
+  cp "$home/.config/i3/config" "$work/i3-config.orig"
+  # What takes the key is in a file that the config includes by a relative path, which
+  # i3 reads from the config's own directory.
+  echo 'bindsym $mod+Shift+w exec true' > "$home/.config/i3/sb-test-taken.conf"
+  echo 'include sb-test-taken.conf' >> "$home/.config/i3/config"
+  play key-taken-1 vars-vm-key.json
+  play key-taken-2 vars-vm-key.json
+  [ -e "$key_file" ] && touch "$work/key-left-behind"
+  cp "$work/i3-config.orig" "$home/.config/i3/config"
+  rm -f "$home/.config/i3/sb-test-taken.conf"
+  play key-free vars-vm-key.json
+  [ -e "$key_file" ] && touch "$work/key-set-up"
+  grep -qxF 'bindsym $mod+Shift+w exec --no-startup-id ~/.local/bin/sb-winvm' "$key_file" 2>/dev/null && touch "$work/key-file-bound"
+  # The copy of the config that i3 was asked about must be gone again.
+  [ -n "$(find "$home/.config/i3" -maxdepth 1 -name 'config.*' ! -name config.d)" ] && touch "$work/key-probe-left"
+  play key-none vars-vm-key.json --extra-vars windows_vm_i3_key=
+  [ -e "$key_file" ] && touch "$work/key-not-removed"
+else
+  echo "== 8. skipped: i3 is not installed"
+fi
+
+python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" "$vm_noboot_rc" "$vm_badname_rc" "$key_stage" <<'PY'
 import json, os, stat, subprocess, sys
 import xml.etree.ElementTree as ET
 work, root, keep_going_rc, vm_stage = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 build_stage = sys.argv[5]
 vm_fail_rc, vm_noboot_rc, vm_badname_rc = (int(value) for value in sys.argv[6:9])
+key_stage = sys.argv[9]
+home = f"{work}/home"
 
 def load(name):
     with open(f"{work}/report-{name}.jsonl") as handle:
@@ -252,11 +289,46 @@ try:
     with open(answer_file) as handle:
         if "drvload" in handle.read() or tree.find(".//u:settings[@pass='windowsPE']//u:RunSynchronous", ns) is not None:
             problems.append("ANSWER FILE   a command runs before Setup's driver step; it must not load drivers")
+    # At the first logon: the guest tools, then Remote Desktop. Windows cuts a command
+    # off after 1024 characters.
+    logon = [(node.findtext("u:Order", namespaces=ns), node.findtext("u:CommandLine", namespaces=ns))
+             for node in tree.iterfind(".//u:FirstLogonCommands/u:SynchronousCommand", ns)]
+    if ([order for order, _ in logon] != ["1", "2", "3"] or "virtio-win-guest-tools.exe" not in logon[0][1]
+            or "fDenyTSConnections /t REG_DWORD /d 0" not in logon[1][1]
+            or 'group="@FirewallAPI.dll,-28752" new enable=Yes' not in logon[2][1]
+            or any(len(command) > 1024 for _, command in logon)):
+        problems.append(f"ANSWER FILE   first-logon commands came out as {logon}")
     zones = [node.text for node in tree.iterfind(".//u:TimeZone", ns)]
     zone_file = os.path.realpath("/etc/localtime").split("/zoneinfo/")[-1]
     print(f"answer file: well-formed, password intact, time zone {zones[0] if zones else 'left to Setup'} (host: {zone_file})")
 except (OSError, ET.ParseError) as error:
     problems.append(f"ANSWER FILE   {answer_file}: {error}")
+
+# What opens the VM from the desktop: the launcher, its settings (private, and with the
+# password unharmed), the menu entry and, where there is an i3 config, the key.
+try:
+    settings_file = f"{home}/.config/sb-winvm/config.json"
+    with open(settings_file) as handle:
+        settings = json.load(handle)
+    wanted = {"name": "win11", "connect": "qemu:///system", "rdp": True, "password": "scratch & <test>",
+              "scale": "auto", "grab_keyboard": False, "sound": True, "share": "", "args": [], "wait_seconds": 120}
+    wrong = {key: settings.get(key) for key, value in wanted.items() if settings.get(key) != value}
+    if wrong or not settings.get("user"):
+        problems.append(f"SB-WINVM   settings came out wrong: {wrong or 'no user'}")
+    modes = [stat.S_IMODE(os.stat(path).st_mode) for path in (settings_file, os.path.dirname(settings_file))]
+    if modes != [0o600, 0o700]:
+        problems.append(f"SB-WINVM   the settings can be read by others: modes {[oct(mode) for mode in modes]}")
+    if not os.access(f"{home}/.local/bin/sb-winvm", os.X_OK):
+        problems.append("SB-WINVM   the launcher is not executable")
+    with open(f"{home}/.local/share/applications/sb-winvm.desktop") as handle:
+        if f"Exec={home}/.local/bin/sb-winvm\n" not in handle.read():
+            problems.append("SB-WINVM   the menu entry does not start the launcher")
+    done = subprocess.run([f"{home}/.local/bin/sb-winvm", "--help"], capture_output=True, text=True)
+    if done.returncode != 0 or "--console" not in done.stdout:
+        problems.append(f"SB-WINVM   the launcher does not run: {done.stderr.strip()[-200:]}")
+    print("sb-winvm: installed, with private settings and a menu entry")
+except (OSError, ValueError) as error:
+    problems.append(f"SB-WINVM   {error}")
 
 # Stage 4: the playbook must report the failure, and everything else must have happened.
 if keep_going_rc == 0:
@@ -425,6 +497,28 @@ if again:
 
 for problem in problems:
     print(problem)
+# Stage 8: the key for i3.
+if key_stage == "run":
+    for name in ("key-taken-1", "key-taken-2", "key-free", "key-none"):
+        for row in load(name):
+            if row["status"] == "failed":
+                problems.append(f"I3 KEY   {name}: {row['task']}: {row['msg']}")
+    told = [row["task"] for row in load("key-taken-2") if row["status"] == "ok" and row["action"].endswith("debug")]
+    if os.path.exists(f"{work}/key-left-behind") or "Explain that the key was not set up" not in told:
+        problems.append(f"I3 KEY   a key that is taken already was set up, or nothing was said: {told}")
+    again = [row["task"] for row in load("key-taken-2") if row["status"] == "changed"]
+    if again:
+        problems.append(f"I3 KEY   with the key taken, a second run still changed: {again}")
+    told = [row["task"] for row in load("key-free") if row["status"] == "ok" and row["action"].endswith("debug")]
+    if not os.path.exists(f"{work}/key-set-up") or "Explain that the key was not set up" in told:
+        problems.append(f"I3 KEY   a free key was not set up: {told}")
+    if os.path.exists(f"{work}/key-not-removed"):
+        problems.append("I3 KEY   with no key wanted any more, the key file stayed")
+    if os.path.exists(f"{work}/key-probe-left"):
+        problems.append("I3 KEY   the copy of the i3 config that i3 was asked about was left behind")
+    if not os.path.exists(f"{work}/key-file-bound"):
+        problems.append("I3 KEY   the key file does not bind the launcher")
+
 if problems:
     sys.exit(1)
 print("keep-going: the failure was reported, later modules and all handlers ran")
@@ -435,5 +529,7 @@ if build_stage == "run":
           "Enter stops once the DVD boots,\n            an empty VM of sb's own that is off is built again, "
           "any other is left alone (stand-in libvirt)")
 print("ipv6: turned off in both places, and turned back on without a trace")
+if key_stage == "run":
+    print("i3 key: a key that is taken is not set up and the run says so; a free key is, and no key takes it away")
 print("All stages passed. Scratch tree left in", work)
 PY

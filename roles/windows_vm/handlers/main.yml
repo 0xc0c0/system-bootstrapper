@@ -1,0 +1,8 @@
+---
+- name: Reload i3 for the Windows VM key
+  ansible.builtin.command: i3-msg reload
+  changed_when: false
+  failed_when: false
+  when:
+    - sb_live
+    - ansible_facts['env']['XDG_CURRENT_DESKTOP'] | default('') == 'i3'

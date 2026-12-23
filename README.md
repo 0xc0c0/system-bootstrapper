@@ -90,7 +90,7 @@ the machine looks like it needs them.
 | `hardware_health` | optional | rasdaemon, smartmontools, lm-sensors, nvme-cli, memtest86+ |
 | `logitech` | optional | Solaar and/or OpenLogi |
 | `virtualization` | optional | QEMU/KVM, libvirt, virt-manager, OVMF, swtpm |
-| `windows_vm` | optional | A Windows 11 VM with Secure Boot and TPM 2.0, installed unattended or attended |
+| `windows_vm` | optional | A Windows 11 VM with Secure Boot and TPM 2.0, installed unattended or attended; `sb-winvm` opens it in a window |
 | `yubikey` | optional | Smart-card tooling and gpg-agent as the SSH agent |
 
 ## Answers
@@ -154,10 +154,44 @@ unattended install uses a generic installation key to select the edition, which 
 not activate Windows, and creates a local account: a name of up to 20 characters, not
 an e-mail address. A Microsoft, work or school account can be added in Windows later.
 If Setup cannot see the disk, set `windows_vm_disk_bus: sata` in your answers file,
-switch the VM off, and apply again. When Windows is running, change the account
-password and eject the three CD images. A VM started by hand before Windows is
-installed needs a key pressed in its window at "Press any key to boot from CD or
-DVD", within five seconds; `sb` does that itself.
+switch the VM off, and apply again. When Windows is running, eject the three CD
+images. A VM started by hand before Windows is installed needs a key pressed in its
+window at "Press any key to boot from CD or DVD", within five seconds; `sb` does that
+itself.
+
+`sb-winvm` opens the VM. It starts it when it is off, waits for Windows, and opens it
+over Remote Desktop (FreeRDP 3) in a window that tiles like any other: Windows follows
+the size of the window and the DPI of the X session, and i3's own keys keep working
+while the window has the focus. Under i3 the desktop takes the size of its tile about
+two seconds after the window opens; for that, `sb-winvm` makes the window's border a
+pixel wider for a moment, because Windows ignores the size FreeRDP asks for at the
+very start of a session. The clipboard, sound and the microphone are shared with
+Windows. Closing the window leaves Windows running and signed in; `sb-winvm
+--stop` shuts it down. Start it from a terminal, from dmenu, from the application
+menu, or with the i3 key you are asked for. The key goes into a file of its own in
+`~/.config/i3/config.d`, and only if i3 has no objection: a key that your config binds
+already is not set up, and `sb` says so.
+
+`sb-winvm --console` opens the VM's own screen instead. `sb-winvm` does that by itself
+while Windows is not installed, and after two minutes without an answer from Remote
+Desktop. There is none during the install, none on Windows 11 Home, and none after an
+attended install until you switch it on in Windows (Settings, System, Remote Desktop).
+The unattended install switches it on.
+
+`sb-winvm` signs in with the account and password from the answers file. They are
+written to `~/.config/sb-winvm/config.json`, which only you can read, and reach
+FreeRDP through a pipe, not on its command line. When you change the password in
+Windows, answer the question again (`sb apply --reconfigure -m windows_vm`). More can
+be set by hand in the answers file, for example:
+
+```yaml
+vars:
+  windows_vm_rdp_share: ~/Shared          # Windows sees it as \\tsclient\host
+  windows_vm_rdp_scale: 150               # percent; the default follows Xft.dpi
+  windows_vm_rdp_sound: false             # no sound and no microphone
+  windows_vm_rdp_grab_keyboard: true      # every key goes to Windows, i3's too; Right Ctrl lets go
+  windows_vm_rdp_args: ["/f"]             # any other FreeRDP option; here: full screen
+```
 
 ## Adding a module
 
@@ -197,6 +231,7 @@ Conventions the tests enforce:
 ```sh
 python3 -m unittest discover -s tests                   # static checks; Python and PyYAML only
 python3 -m unittest discover -s roles/displays/tests    # sb-displays, against stand-in commands
+python3 -m unittest discover -s roles/windows_vm/tests  # sb-winvm, against stand-in commands
 tests/scratch-run.sh                                    # the real playbook on a scratch root and home
 ./sb plan --no-sudo                                     # dry run against this machine, no password
 ```

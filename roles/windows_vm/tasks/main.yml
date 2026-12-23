@@ -1,4 +1,7 @@
 ---
+- name: Set up the way to open the VM from the desktop
+  ansible.builtin.import_tasks: access.yml
+
 - name: Look for an existing VM
   ansible.builtin.command:
     argv: [virsh, --connect, "{{ windows_vm_connect }}", dominfo, "{{ windows_vm_name }}"]

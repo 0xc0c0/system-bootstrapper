@@ -1,0 +1,114 @@
+---
+# Getting at the VM from the desktop: sb-winvm opens it in a window, over Remote
+# Desktop where Windows offers it, and on the VM's own screen otherwise.
+
+- name: Install the Remote Desktop client
+  ansible.builtin.apt:
+    name: "{{ windows_vm_rdp_packages }}"
+    state: present
+  become: true
+  when:
+    - sb_live
+    - windows_vm_rdp_on
+
+- name: Create the directories sb-winvm lives in
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ sb_home }}/.local/bin"
+    - "{{ sb_home }}/.local/share/applications"
+  register: windows_vm_launcher_dirs
+
+# The settings hold the Windows password, so the directory is the user's alone.
+- name: Create the directory for sb-winvm's settings
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config/sb-winvm"
+    state: directory
+    mode: "0700"
+  register: windows_vm_launcher_config_dir
+
+- name: Install sb-winvm
+  ansible.builtin.copy:
+    src: sb-winvm
+    dest: "{{ sb_home }}/.local/bin/sb-winvm"
+    mode: "0755"
+  when: not (ansible_check_mode and windows_vm_launcher_dirs is changed)
+
+- name: Tell sb-winvm about the VM
+  ansible.builtin.template:
+    src: sb-winvm.json.j2
+    dest: "{{ sb_home }}/.config/sb-winvm/config.json"
+    mode: "0600"
+  no_log: true
+  diff: false
+  when: not (ansible_check_mode and windows_vm_launcher_config_dir is changed)
+
+- name: Add the VM to the application menu
+  ansible.builtin.template:
+    src: sb-winvm.desktop.j2
+    dest: "{{ sb_home }}/.local/share/applications/sb-winvm.desktop"
+    mode: "0644"
+  when: not (ansible_check_mode and windows_vm_launcher_dirs is changed)
+
+# --- A key in i3 ------------------------------------------------------------------------
+# The i3 config belongs to the user. The key goes into a file of its own in config.d,
+# and only when i3 has no objection: it is asked about a copy of the config with the key
+# added, so a key that is bound already is never written, not even for a moment. The
+# copy sits next to the config, because i3 reads a relative include path from the
+# directory of the file that names it.
+
+- name: Look for an i3 config
+  ansible.builtin.stat:
+    path: "{{ sb_home }}/.config/i3/config"
+  register: windows_vm_i3_config
+
+- name: Ask i3 whether the key is free
+  ansible.builtin.shell: |
+    config={{ (sb_home ~ '/.config/i3/config') | quote }}
+    binding={{ windows_vm_i3_binding | quote }}
+    # Bound by an earlier run: nothing to ask.
+    if grep -qxF -- "$binding" {{ windows_vm_i3_fragment | quote }} 2>/dev/null; then echo bound; exit 0; fi
+    # A config that i3 objects to as it stands tells nothing about the key.
+    i3 -C -c "$config" >/dev/null 2>&1 || { echo unknown; exit 0; }
+    probe=$(mktemp "$config.XXXXXX" 2>/dev/null) || probe=$(mktemp) || exit 1
+    trap 'rm -f "$probe"' EXIT
+    { cat "$config"; printf '\n%s\n' "$binding"; } > "$probe"
+    if i3 -C -c "$probe" >/dev/null 2>&1; then echo free; else echo taken; fi
+  register: windows_vm_i3_probe
+  changed_when: false
+  check_mode: false
+  when:
+    - windows_vm_i3_key | length > 0
+    - windows_vm_i3_config.stat.exists
+
+- name: Create the i3 config.d directory
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config/i3/config.d"
+    state: directory
+  register: windows_vm_i3_dir
+  when: windows_vm_i3_wanted
+
+- name: Bind a key in i3 that opens the VM
+  ansible.builtin.template:
+    src: 30-windows-vm.conf.j2
+    dest: "{{ windows_vm_i3_fragment }}"
+    mode: "0644"
+  when:
+    - windows_vm_i3_wanted
+    - not (ansible_check_mode and windows_vm_i3_dir is changed)
+  notify: Reload i3 for the Windows VM key
+
+- name: Remove the i3 key that is not set up
+  ansible.builtin.file:
+    path: "{{ windows_vm_i3_fragment }}"
+    state: absent
+  when: not windows_vm_i3_wanted
+  notify: Reload i3 for the Windows VM key
+
+- name: Explain that the key was not set up
+  ansible.builtin.debug:
+    msg: >-
+      The i3 key '{{ windows_vm_i3_key }}' is bound to something else already, so no key
+      opens the Windows VM. Choose another one with: sb apply --reconfigure -m windows_vm
+  when: windows_vm_i3_verdict == 'taken'

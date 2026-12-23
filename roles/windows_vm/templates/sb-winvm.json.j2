@@ -1,0 +1,14 @@
+{
+  "name": {{ windows_vm_name | to_json }},
+  "connect": {{ windows_vm_connect | to_json }},
+  "rdp": {{ (windows_vm_rdp_on | bool) | to_json }},
+  "user": {{ windows_vm_user | to_json }},
+  "password": {{ windows_vm_password | to_json }},
+  "scale": {{ windows_vm_rdp_scale | to_json }},
+  "grab_keyboard": {{ (windows_vm_rdp_grab_keyboard | bool) | to_json }},
+  "sound": {{ (windows_vm_rdp_sound | bool) | to_json }},
+  "share": {{ windows_vm_rdp_share | to_json }},
+  "args": {{ windows_vm_rdp_args | to_json }},
+  "wait_seconds": {{ (windows_vm_rdp_wait_seconds | int) | to_json }},
+  "empty_disk_mib": {{ (windows_vm_empty_disk_mib | int) | to_json }}
+}

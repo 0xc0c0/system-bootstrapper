@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""sb-winvm: open this machine's Windows VM in a window.
+
+  sb-winvm              start the VM if it is off, wait for Windows, open it over Remote Desktop
+  sb-winvm --console    open the VM's own screen instead, for example to watch it boot
+  sb-winvm --status     say whether the VM runs and whether Remote Desktop answers
+  sb-winvm --stop       ask Windows to shut down
+  sb-winvm -- /f        pass more options on to FreeRDP, here: full screen
+
+The Remote Desktop window follows its own size, so it tiles like any other window, and
+the keys of the window manager keep working while it has the focus. Closing the window
+leaves Windows running and signed in. When Remote Desktop does not answer, or Windows
+is not installed yet, the VM's own screen is opened.
+
+Installed by system-bootstrapper (windows_vm module). Its settings are in
+~/.config/sb-winvm/config.json, which every `sb apply` writes anew: change them with
+`sb apply --reconfigure -m windows_vm` or in the answers file, not there.
+"""
+
+import argparse
+import fcntl
+import json
+import math
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DEFAULTS = {
+    "name": "win11",
+    "connect": "qemu:///system",
+    "rdp": True,
+    "port": 3389,
+    "user": "",
+    "password": "",
+    "scale": "auto",            # Windows' display scaling in percent, or auto: from Xft.dpi
+    "grab_keyboard": False,     # true hands every key to Windows, the window manager's too, until Right Ctrl
+    "sound": True,
+    "share": "",                # a directory that Windows sees as \\tsclient\host
+    "args": [],                 # more FreeRDP options
+    "wait_seconds": 120,
+    "empty_disk_mib": 1024,     # a VM whose disk holds less was never installed
+}
+# FreeRDP's exit statuses when Windows turns the user name or password down: failed
+# authentication, failed logon (seen with a wrong password) and a locked account.
+REFUSED = {132, 134, 135}
+WM_CLASS = "sb-winvm"
+# The size FreeRDP starts a session with, and what its window's size hints say once
+# Windows takes size changes.
+FIRST_SIZE = (1024, 768)
+RESIZABLE = "minimum size: 320 by 320"
+
+
+def config_path() -> Path:
+    override = os.environ.get("SB_WINVM_CONFIG")
+    if override:
+        return Path(override)
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "sb-winvm" / "config.json"
+
+
+def load_config() -> dict:
+    path = config_path()
+    try:
+        saved = json.loads(path.read_text())
+    except FileNotFoundError:
+        sys.exit(f"sb-winvm: {path} is missing. Run: sb apply -m windows_vm")
+    except (OSError, ValueError) as error:
+        sys.exit(f"sb-winvm: cannot read {path}: {error}")
+    return {**DEFAULTS, **saved}
+
+
+def say(text: str) -> None:
+    """To the terminal, and as a desktop notification when started from a key or a menu."""
+    print(f"sb-winvm: {text}", file=sys.stderr, flush=True)
+    if not sys.stderr.isatty() and shutil.which("notify-send"):
+        try:
+            subprocess.run(
+                ["notify-send", "--app-name=sb-winvm", "--hint=string:x-dunst-stack-tag:sb-winvm", "Windows VM", text],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except subprocess.TimeoutExpired:    # no notification service answers
+            pass
+
+
+class Machine:
+    def __init__(self, config: dict):
+        self.config = config
+        self.name = config["name"]
+
+    def virsh(self, *args: str) -> tuple[int, str]:
+        try:
+            done = subprocess.run(
+                ["virsh", "--connect", self.config["connect"], *args],
+                capture_output=True, text=True, check=False, env={**os.environ, "LC_ALL": "C"},
+            )
+        except FileNotFoundError:
+            sys.exit("sb-winvm: virsh is not installed. Run: sb apply -m virtualization")
+        return done.returncode, (done.stdout if done.returncode == 0 else done.stderr).strip()
+
+    def state(self) -> str:
+        code, text = self.virsh("domstate", self.name)
+        if code != 0:
+            sys.exit(f"sb-winvm: cannot ask libvirt about VM '{self.name}': {text.splitlines()[-1] if text else 'no answer'}")
+        return text
+
+    def wake(self) -> None:
+        """Bring a VM that is off, paused or asleep back to running."""
+        state = self.state()
+        action = {"shut off": "start", "crashed": "start", "paused": "resume", "pmsuspended": "dompmwakeup"}.get(state)
+        if action is None:
+            return
+        say(f"Starting {self.name}." if action == "start" else f"Waking {self.name}.")
+        code, text = self.virsh(action, self.name)
+        if code != 0:
+            sys.exit(f"sb-winvm: libvirt could not {action} '{self.name}': {text.splitlines()[-1] if text else 'no reason given'}")
+
+    def never_installed(self) -> bool:
+        """Whether the VM's disk is still empty. False when libvirt does not tell."""
+        code, text = self.virsh("domblklist", "--details", self.name)
+        if code != 0:
+            return False
+        for line in text.splitlines():
+            fields = line.split()
+            if len(fields) >= 3 and fields[1] == "disk":
+                code, text = self.virsh("domblkinfo", self.name, fields[2])
+                break
+        else:
+            return False
+        for line in text.splitlines() if code == 0 else []:
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == "Allocation:" and fields[1].isdigit():
+                return int(fields[1]) < int(self.config["empty_disk_mib"]) * 1048576
+        return False
+
+    def addresses(self) -> list[str]:
+        """The VM's IPv4 addresses, as its DHCP lease, its guest agent or the ARP table tell."""
+        found: list[str] = []
+        for source in ("lease", "agent", "arp"):
+            code, text = self.virsh("domifaddr", self.name, "--source", source)
+            if code != 0:
+                continue
+            for line in text.splitlines():
+                fields = line.split()
+                if len(fields) >= 4 and fields[-2] == "ipv4":
+                    address = fields[-1].split("/")[0]
+                    if not address.startswith(("127.", "169.254.")) and address not in found:
+                        found.append(address)
+        return found
+
+    def rdp_address(self, wait: float) -> str | None:
+        """The address on which Remote Desktop answers, waiting up to `wait` seconds for it."""
+        deadline = time.monotonic() + wait
+        announced = False
+        while True:
+            for address in self.addresses():
+                try:
+                    socket.create_connection((address, int(self.config["port"])), timeout=2).close()
+                    return address
+                except OSError:
+                    pass
+            if time.monotonic() >= deadline:
+                return None
+            if not announced and wait >= 5:
+                say("Waiting for Windows to accept Remote Desktop connections.")
+                announced = True
+            time.sleep(2)
+
+
+def x_dpi() -> float:
+    """The DPI this X session renders text at: Xft.dpi, or 96."""
+    try:
+        resources = subprocess.run(["xrdb", "-query"], capture_output=True, text=True, check=False, timeout=5).stdout
+        for line in resources.splitlines():
+            if line.startswith("Xft.dpi:"):
+                return float(line.split(":", 1)[1])
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return 96.0
+
+
+def scale_percent(setting) -> int:
+    """Windows' display scaling. `auto` follows the DPI of the X session."""
+    if str(setting) != "auto":
+        return max(100, min(500, int(setting)))
+    return max(100, min(500, round(x_dpi() / 96 * 4) * 25))
+
+
+def window_title(config: dict) -> str:
+    return f"Windows ({config['name']})"
+
+
+def freerdp_args(config: dict, address: str, extra: list[str]) -> list[str]:
+    percent = scale_percent(config["scale"])
+    port = int(config["port"])
+    args = [
+        f"/v:{address}" + ("" if port == 3389 else f":{port}"),
+        # The VM is on this machine's own network and libvirt named its address, so its
+        # self-signed certificate is not checked. It changes with every reinstall.
+        "/cert:ignore",
+        "+dynamic-resolution",
+        f"/scale-desktop:{percent}",
+        f"/scale:{100 if percent < 120 else 140 if percent < 160 else 180}",
+        "+clipboard",
+        "/network:auto",
+        "/gfx",
+        f"/wm-class:{WM_CLASS}",
+        f"/t:{window_title(config)}",
+    ]
+    if config["user"]:
+        args.append(f"/u:{config['user']}")
+        if "\\" not in config["user"] and "@" not in config["user"]:
+            # A local account. Without this, FreeRDP asks for a domain before it asks
+            # for a password that is not saved.
+            args.append("/d:")
+    if config["password"]:
+        args.append(f"/p:{config['password']}")
+    if not config["grab_keyboard"]:
+        args.append("-grab-keyboard")
+    if config["sound"]:
+        # No sound system is named: FreeRDP takes PulseAudio or PipeWire when it finds
+        # one, and carries on without. Naming one makes the whole connection fail when
+        # it cannot be reached.
+        args += ["/sound", "/microphone"]
+    if config["share"]:
+        args.append(f"/drive:host,{Path(config['share']).expanduser()}")
+    return args + [str(arg) for arg in config["args"]] + extra
+
+
+def i3(*args: str) -> str | None:
+    """What i3 answers, or None when there is no i3 to ask."""
+    try:
+        done = subprocess.run(["i3-msg", *args], capture_output=True, text=True, check=False, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def i3_window(title: str) -> dict | None:
+    """What i3 knows about the Remote Desktop window, or None while there is none."""
+    try:
+        pending = [json.loads(i3("-t", "get_tree") or "null")]
+    except ValueError:
+        return None
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, dict):
+            continue
+        properties = node.get("window_properties") or {}
+        if node.get("window") and properties.get("class") == WM_CLASS and title in (properties.get("title"), node.get("name")):
+            return node
+        pending += node.get("nodes", []) + node.get("floating_nodes", [])
+    return None
+
+
+def takes_size_changes(window: int) -> bool | None:
+    """Whether the session behind this window resizes yet; None when that cannot be seen."""
+    try:
+        done = subprocess.run(["xprop", "-id", str(window), "WM_NORMAL_HINTS"],
+                              capture_output=True, text=True, check=False, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return RESIZABLE in done.stdout
+
+
+def settle_size(client: subprocess.Popen, title: str) -> None:
+    """Under i3, make Windows take the size of the tile the window was given.
+
+    i3 sizes a new window at once. FreeRDP asks Windows for that size the moment the
+    session allows resizing, Windows 11 does not act on a request that early, and
+    FreeRDP does not ask twice: the desktop stays 1024x768 in a corner of the tile
+    until the tile changes size. So the window is made to change size once more, when
+    Windows listens: its border is made one pixel wider while the session starts, and
+    put back as it was a moment after resizing is on.
+    """
+    def size(node: dict) -> tuple[int, int]:
+        return node["window_rect"]["width"], node["window_rect"]["height"]
+
+    if i3("-t", "get_version") is None:
+        return
+    node = None
+    for attempt in range(750):          # half a minute closely, then ten more: a password may be typed first
+        node = i3_window(title)
+        if node or client.poll() is not None:
+            break
+        time.sleep(0.2 if attempt < 150 else 1)
+    if node is None or node.get("fullscreen_mode") or size(node) == FIRST_SIZE:
+        return
+    con = f"[con_id={node['id']}]"
+    style, width = node.get("border", "normal"), int(node.get("current_border_width", -1))
+    # i3 takes a border width in pixels of a 96 dpi screen and reports the scaled one.
+    scale = x_dpi() / 96
+    shown = width if width >= 0 else node["window_rect"]["x"]
+    given = shown if scale < 1.25 else next(
+        (n for n in range(shown + 1) if math.ceil(scale * n) == shown), round(shown / scale))
+    if style != "none" and width >= 0:
+        # i3 scales by the DPI it started with, which need not be the session's any more.
+        # Giving the border the width it has changes nothing, and shows whether the
+        # number is right.
+        for _ in range(8):
+            i3(f"{con} border {style} {given}")
+            got = (i3_window(title) or node).get("current_border_width")
+            if got == width or (got > width and given == 0):
+                break
+            given += 1 if got < width else -1
+    back = "border none" if style == "none" else f"border {style}" + (f" {given}" if width >= 0 else "")
+    i3(f"{con} border pixel 1" if style == "none" else f"{con} border {style} {given + 1}")
+    wider = i3_window(title)
+    by_border = wider is not None and size(wider) != size(node)
+    if not by_border:                                       # i3 hides this window's borders
+        i3(f"{con} {back}")
+
+    for attempt in range(100):
+        if client.poll() is not None:
+            return
+        resizable = takes_size_changes(node["window"])
+        if resizable or (resizable is None and attempt >= 15):
+            break
+        time.sleep(0.2)
+    time.sleep(1)
+
+    if by_border:
+        i3(f"{con} {back}")
+    else:
+        # The other way to change the size and get it back exactly.
+        i3(f"{con} fullscreen enable")
+        time.sleep(0.7)
+        i3(f"{con} fullscreen disable")
+
+
+def only_one(name: str):
+    """A lock that makes a second sb-winvm show the first one's window and leave."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/sb-winvm-{os.getuid()}"
+    os.makedirs(runtime, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(runtime, f"sb-winvm-{name}.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        i3(f'[class="^{WM_CLASS}$"] focus')
+        say(f"{name} is open already.")
+        sys.exit(0)
+    return lock
+
+
+def open_console(machine: Machine) -> int:
+    if not shutil.which("virt-viewer"):
+        sys.exit("sb-winvm: virt-viewer is not installed. Run: sb apply -m virtualization")
+    os.execvp("virt-viewer", ["virt-viewer", "--connect", machine.config["connect"], "--", machine.name])
+
+
+def open_remote_desktop(machine: Machine, extra: list[str]) -> int:
+    config = machine.config
+    if not shutil.which("xfreerdp3"):
+        say("FreeRDP is not installed (run: sb apply -m windows_vm). Opening the VM's own screen.")
+        return open_console(machine)
+    with only_one(machine.name):
+        machine.wake()
+        address = machine.rdp_address(float(config["wait_seconds"]))
+        if address is not None:
+            if not config["password"] and not sys.stdin.isatty():
+                say("No Windows password is saved, so start sb-winvm in a terminal, "
+                    "or save one with: sb apply --reconfigure -m windows_vm")
+                return 1
+            # The options hold the password, so they travel through a pipe and not on the
+            # command line, where every user of this machine could read them.
+            read_end, write_end = os.pipe()
+            os.write(write_end, ("\n".join(freerdp_args(config, address, extra)) + "\n").encode())
+            os.close(write_end)
+            client = subprocess.Popen(["xfreerdp3", f"/args-from:fd:{read_end}"], pass_fds=(read_end,))
+            os.close(read_end)
+            settle_size(client, window_title(config))
+            ended = client.wait()
+    if address is None:
+        say(f"Remote Desktop did not answer within {config['wait_seconds']} seconds. Opening the VM's own screen.")
+        return open_console(machine)
+    if ended in REFUSED:
+        say("Windows did not accept the saved user name or password. If you changed the password "
+            "in Windows, save the new one with: sb apply --reconfigure -m windows_vm")
+        return 1
+    if ended >= 128 or ended < 0:
+        say(f"FreeRDP ended with status {ended}. Start sb-winvm in a terminal to see what it says, "
+            "or try: sb-winvm --console")
+        return 1
+    return 0
+
+
+def status(machine: Machine) -> int:
+    state = machine.state()
+    print(f"VM {machine.name}: {state}")
+    if state != "running":
+        return 4
+    addresses = machine.addresses()
+    print("address: " + (", ".join(addresses) if addresses else "none yet"))
+    if not machine.config["rdp"]:
+        print("Remote Desktop: not set up; sb-winvm opens the VM's own screen")
+        return 0
+    answering = machine.rdp_address(0)
+    print("Remote Desktop: " + (f"answers on {answering}" if answering else "does not answer"))
+    return 0 if answering else 3
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="sb-winvm", description="Open this machine's Windows VM in a window.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--console", action="store_true", help="open the VM's own screen (virt-viewer)")
+    mode.add_argument("--status", action="store_true", help="say whether the VM runs and Remote Desktop answers")
+    mode.add_argument("--stop", action="store_true", help="ask Windows to shut down")
+    parser.add_argument("freerdp", nargs="*", metavar="OPTION", help="after --, more options for FreeRDP")
+    options = parser.parse_args()
+    machine = Machine(load_config())
+
+    if options.status:
+        return status(machine)
+    if options.stop:
+        if machine.state() != "running":
+            print(f"VM {machine.name} is not running.")
+            return 0
+        code, text = machine.virsh("shutdown", machine.name)
+        print(f"Asked {machine.name} to shut down." if code == 0 else text)
+        return code
+    # Without Windows there is no Remote Desktop to wait for, and a VM that is started
+    # goes past its installer DVD unless a key is pressed in its window.
+    empty = machine.never_installed()
+    if options.console or empty or not machine.config["rdp"]:
+        off = machine.state() != "running"
+        machine.wake()
+        if empty and off:
+            say(f"Windows is not installed on {machine.name} yet. To install it, press a key in "
+                'its window at "Press any key to boot from CD or DVD".')
+        elif empty and not options.console:
+            say(f"Windows is not installed on {machine.name} yet. Opening the VM's own screen.")
+        return open_console(machine)
+    return open_remote_desktop(machine, options.freerdp)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

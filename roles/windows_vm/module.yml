@@ -44,23 +44,42 @@ questions:
       - {value: home, label: "Windows 11 Home"}
       - {value: ask, label: "Let Windows Setup ask; it then waits in the VM's window until you choose"}
     default: pro
+  - var: windows_vm_rdp
+    prompt: Set up Remote Desktop, so that sb-winvm opens Windows in a window of its own?
+    type: bool
+    default: true
+    when:
+      - {windows_vm_install: attended}
+      - {windows_vm_edition: [pro, ask]}
+    help: "Needs Windows 11 Pro, Enterprise or Education. After an attended install you switch it on yourself: Settings, System, Remote Desktop."
   - var: windows_vm_user
     prompt: Name for the local Windows account
     type: text
     default_cmd: id -un
-    when: {windows_vm_install: unattended}
+    when:
+      - {windows_vm_install: unattended}
+      - {windows_vm_rdp: true}
     required: true
-    help: "A local account, like your Linux user name. A Microsoft, work or school account can be added in Windows later."
+    help: "sb-winvm signs in with this account. The unattended install creates it; in an attended install, create it yourself with this name and password. A Microsoft, work or school account can be added in Windows later."
     match: '(?!(?i:administrator|guest|defaultaccount|wdagutilityaccount|system)$)[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,18}[A-Za-z0-9_-])?'
     match_help: >-
       1 to 20 letters, digits, spaces, dots, dashes or underscores, beginning with a letter
       or digit; a local account, not an e-mail address or one of Windows' built-in names
   - var: windows_vm_password
-    prompt: First password for that Windows account
+    prompt: Password for that Windows account
     type: password
-    when: {windows_vm_install: unattended}
+    when:
+      - {windows_vm_install: unattended}
+      - {windows_vm_rdp: true}
     required: true
-    help: "Kept in this machine's answers file and on the VM's answer-file ISO. Change it in Windows after the first login."
+    help: "Kept in this machine's answers file, in sb-winvm's settings and on the VM's answer-file ISO. When you change it in Windows, answer this again."
+  - var: windows_vm_i3_key
+    prompt: i3 key that opens the VM (empty for none)
+    type: text
+    default: "$mod+Shift+w"
+    help: "sb-winvm also starts from dmenu, the application menu and a terminal."
+    match: '(?:\$?[A-Za-z0-9_]+\+)*[A-Za-z0-9_]+'
+    match_help: an i3 key such as $mod+Shift+w or Mod4+F12, without spaces
 checks:
   - name: Windows installer ISO is in place
     command: |
@@ -89,13 +108,41 @@ checks:
     only_if: virsh --connect qemu:///system dominfo {{ windows_vm_name|q }}
     show: true
     hint: >-
-      Open the VM's window (virt-viewer --connect qemu:///system {{ windows_vm_name }}) to see where
-      Windows Setup stopped. To start over: virsh --connect qemu:///system destroy {{ windows_vm_name }},
-      then sb apply -m windows_vm, which builds a VM again that is off and still empty.
+      Open the VM's own screen (sb-winvm --console) to see where Windows Setup stopped. To start
+      over: virsh --connect qemu:///system destroy {{ windows_vm_name }}, then sb apply -m windows_vm,
+      which builds a VM again that is off and still empty.
+  - name: sb-winvm is installed
+    command: test -x "$HOME/.local/bin/sb-winvm" && test -f "$HOME/.config/sb-winvm/config.json"
+    hint: "Run: sb apply -m windows_vm"
+  # Remote Desktop is set up unless the unattended install is of Windows 11 Home.
+  - name: FreeRDP 3 is installed
+    command: command -v xfreerdp3
+    when:
+      - {windows_vm_rdp: true, windows_vm_install: attended}
+      - {windows_vm_rdp: true, windows_vm_edition: [pro, ask]}
+    hint: "Run: sb apply -m windows_vm"
+  - name: Remote Desktop answers on the VM
+    command: |
+      report=$("$HOME/.local/bin/sb-winvm" --status); code=$?
+      echo "$report" | tail -n 1
+      exit "$code"
+    when:
+      - {windows_vm_rdp: true, windows_vm_install: attended}
+      - {windows_vm_rdp: true, windows_vm_edition: [pro, ask]}
+    only_if: >-
+      test -x "$HOME/.local/bin/sb-winvm"
+      && test "$(virsh --connect qemu:///system domstate {{ windows_vm_name|q }} 2>/dev/null)" = running
+    warn: true
+    show: true
+    hint: >-
+      Windows may still be installing or starting. If it stays like this, switch Remote Desktop on
+      in Windows (Settings, System, Remote Desktop); sb-winvm --console shows the VM's own screen.
 message: |
-  Windows VM "{{ windows_vm_name }}": open its screen with virt-manager, or
-    virt-viewer --connect qemu:///system {{ windows_vm_name }}
+  Windows VM "{{ windows_vm_name }}": open it with sb-winvm, from a terminal, dmenu or
+  the i3 key you chose. It starts the VM when needed and opens Windows in a window
+  over Remote Desktop; sb-winvm --console shows the VM's own screen instead.
   Before your next login, run those as: sg libvirt -c "<command>"
-  Unattended installs take 15 to 30 minutes and reboot a few times. An attended
-  VM is defined but not started: start it, then press a key at "Press any key
-  to boot from CD or DVD". The virtio drivers are on the second CD drive.
+  An unattended install takes ten minutes or more and reboots a few times; watch
+  it with sb-winvm --console. An attended VM is defined but not started: start
+  it, then press a key at "Press any key to boot from CD or DVD". The virtio
+  drivers are on the second CD drive.

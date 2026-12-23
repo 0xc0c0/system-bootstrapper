@@ -8,6 +8,17 @@ windows_vm_virtio_iso: "{{ windows_vm_images }}/virtio-win.iso"
 windows_vm_unattend_iso: "{{ windows_vm_images }}/sb-{{ windows_vm_name }}-unattend.iso"
 windows_vm_unattended: "{{ windows_vm_install == 'unattended' }}"
 
+# Remote Desktop needs Windows 11 Pro or better; Home cannot be reached that way.
+windows_vm_rdp_on: "{{ windows_vm_rdp | bool and not (windows_vm_unattended and windows_vm_edition == 'home') }}"
+
+# The key for i3. tasks/access.yml asks i3 about it and gets one word back: bound (an
+# earlier run set it up), free, taken, or unknown (i3 objects to the config as it is).
+# Without a key or without an i3 config nothing is asked, and nothing is set up.
+windows_vm_i3_fragment: "{{ sb_home }}/.config/i3/config.d/30-windows-vm.conf"
+windows_vm_i3_binding: "bindsym {{ windows_vm_i3_key }} exec --no-startup-id ~/.local/bin/sb-winvm"
+windows_vm_i3_verdict: "{{ windows_vm_i3_probe.stdout | default('') | trim }}"
+windows_vm_i3_wanted: "{{ windows_vm_i3_verdict in ['bound', 'free', 'unknown'] }}"
+
 # Microsoft's generic installation keys. They select the edition during Setup and do
 # not activate Windows.
 windows_vm_generic_keys:

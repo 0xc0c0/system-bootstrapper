@@ -149,6 +149,21 @@
           <Description>Install the virtio drivers and guest agent from the driver CD</Description>
           <CommandLine>cmd.exe /c "for %d in (D E F G H) do if exist %d:\virtio-win-guest-tools.exe start /wait %d:\virtio-win-guest-tools.exe /install /quiet /norestart"</CommandLine>
         </SynchronousCommand>
+{% if windows_vm_rdp_on %}
+        <!-- Remote Desktop, so that sb-winvm on the host can open Windows in a window.
+             The firewall rules are named by their resource, which is the same in every
+             language of Windows. -->
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Description>Allow Remote Desktop connections</Description>
+          <CommandLine>reg add "HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server" /v fDenyTSConnections /t REG_DWORD /d 0 /f</CommandLine>
+        </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>3</Order>
+          <Description>Let Remote Desktop through the firewall</Description>
+          <CommandLine>netsh advfirewall firewall set rule group="@FirewallAPI.dll,-28752" new enable=Yes</CommandLine>
+        </SynchronousCommand>
+{% endif %}
       </FirstLogonCommands>
     </component>
   </settings>

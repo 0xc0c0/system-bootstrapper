@@ -6,8 +6,10 @@ windows_vm_memory_gb: 16
 windows_vm_disk_gb: 128
 windows_vm_install: unattended   # unattended | attended
 windows_vm_edition: pro          # pro | home | ask
+windows_vm_rdp: true              # Remote Desktop, for sb-winvm; needs Pro or better
 windows_vm_user: "{{ sb_user }}"
 windows_vm_password: ""
+windows_vm_i3_key: "$mod+Shift+w"   # opens the VM; empty for no key
 
 # Not asked; change them in ~/.config/system-bootstrapper/host.yml when needed.
 windows_vm_packages: [xorriso]   # packs the answer file into an ISO; unattended installs only
@@ -25,3 +27,12 @@ windows_vm_boot_read_mib: 64
 # next run builds it again.
 windows_vm_empty_disk_mib: 1024
 windows_vm_virtio_url: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso
+
+# How sb-winvm opens the VM over Remote Desktop.
+windows_vm_rdp_packages: [freerdp3-x11]
+windows_vm_rdp_scale: auto            # Windows' display scaling in percent; auto follows Xft.dpi
+windows_vm_rdp_grab_keyboard: false   # true sends every key to Windows, i3's too, until Right Ctrl
+windows_vm_rdp_sound: true            # sound and microphone through this machine
+windows_vm_rdp_share: ""              # a directory that Windows sees as \\tsclient\host
+windows_vm_rdp_args: []               # more FreeRDP options, such as ["/f"] for full screen
+windows_vm_rdp_wait_seconds: 120      # how long sb-winvm waits for Windows to start
