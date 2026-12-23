@@ -107,8 +107,10 @@ class Prompter:
             def whole(text: str):
                 return text.strip().isdigit() or "enter a whole number"
             return int(self.text(label, "" if default is None else str(default), whole))
+        def usable(text: str):
+            return question.problem(question.coerce(text)) or True
         while True:
-            value = question.coerce(self.text(label, "" if default is None else str(default)))
+            value = question.coerce(self.text(label, "" if default is None else str(default), usable))
             if value or not question.required:
                 return value
             ui.line("warn", "a value is required")

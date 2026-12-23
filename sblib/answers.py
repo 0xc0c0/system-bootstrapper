@@ -44,6 +44,9 @@ class Answers:
                 raise UserError(f"{answers.path}: {exc}") from None
             if not isinstance(data, dict):
                 raise UserError(f"{answers.path}: expected a mapping at the top level")
+            for key in ("modules", "vars"):
+                if not isinstance(data.get(key) or {}, dict):
+                    raise UserError(f"{answers.path}: '{key}' has to be a mapping, as `sb` writes it")
             answers.modules = dict(data.get("modules") or {})
             answers.vars = dict(data.get("vars") or {})
             answers.existed = True

@@ -9,6 +9,8 @@ questions:
     type: text
     default: win11
     required: true
+    match: '[A-Za-z0-9][A-Za-z0-9._-]{0,49}'
+    match_help: letters, digits, dots, dashes and underscores, beginning with a letter or digit
   - var: windows_vm_iso
     prompt: Path to the Windows 11 installer ISO (empty if you have not downloaded it yet)
     type: path
@@ -40,14 +42,19 @@ questions:
     choices:
       - {value: pro, label: "Windows 11 Pro"}
       - {value: home, label: "Windows 11 Home"}
-      - {value: ask, label: "Let Windows Setup ask (needed for Enterprise or Education media)"}
+      - {value: ask, label: "Let Windows Setup ask; it then waits in the VM's window until you choose"}
     default: pro
   - var: windows_vm_user
-    prompt: Windows account name
+    prompt: Name for the local Windows account
     type: text
     default_cmd: id -un
     when: {windows_vm_install: unattended}
     required: true
+    help: "A local account, like your Linux user name. A Microsoft, work or school account can be added in Windows later."
+    match: '(?!(?i:administrator|guest|defaultaccount|wdagutilityaccount|system)$)[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,18}[A-Za-z0-9_-])?'
+    match_help: >-
+      1 to 20 letters, digits, spaces, dots, dashes or underscores, beginning with a letter
+      or digit; a local account, not an e-mail address or one of Windows' built-in names
   - var: windows_vm_password
     prompt: First password for that Windows account
     type: password
@@ -70,6 +77,21 @@ checks:
     only_if: id -nG | grep -qw libvirt
     warn: true
     show: true
+  # An installed Windows 11 takes well over 8 GiB; Setup that stopped early leaves less.
+  - name: Windows is installed on the VM's disk
+    command: |
+      disk=$(virsh --connect qemu:///system domblklist --details {{ windows_vm_name|q }} | awk '$2 == "disk" {print $3; exit}')
+      used=$(LC_ALL=C virsh --connect qemu:///system domblkinfo {{ windows_vm_name|q }} "$disk" \
+        | awk '$1 == "Allocation:" {print int($2 / 1048576)}')
+      [ -n "$used" ] || { echo "could not read the disk's size"; exit 1; }
+      if [ "$used" -lt 8192 ]; then echo "only $used MiB on the disk: Windows is not installed"; exit 1; fi
+      echo "$((used / 1024)) GiB on the disk"
+    only_if: virsh --connect qemu:///system dominfo {{ windows_vm_name|q }}
+    show: true
+    hint: >-
+      Open the VM's window (virt-viewer --connect qemu:///system {{ windows_vm_name }}) to see where
+      Windows Setup stopped. To start over: virsh --connect qemu:///system destroy {{ windows_vm_name }},
+      then sb apply -m windows_vm, which builds a VM again that is off and still empty.
 message: |
   Windows VM "{{ windows_vm_name }}": open its screen with virt-manager, or
     virt-viewer --connect qemu:///system {{ windows_vm_name }}

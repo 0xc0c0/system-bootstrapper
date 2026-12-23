@@ -1,6 +1,32 @@
 #!/bin/sh
-# Stand-in for virt-install, used by tests/scratch-run.sh: logs the call and prints a
-# definition, as `virt-install --print-xml` does.
+# Stand-in for virt-install, used by tests/scratch-run.sh: logs the call, notes which
+# drives the VM gets (for the stand-in virsh), and prints a definition, as
+# `virt-install --print-xml` does. Like the real one, it refuses a VM that exists.
 set -eu
-echo "virt-install $*" >> "$SB_FAKE_LIBVIRT/calls"
+state="$SB_FAKE_LIBVIRT"
+echo "virt-install $*" >> "$state/calls"
+if [ -e "$state/defined" ]; then
+  echo "ERROR    The disk is already in use by other guests." >&2
+  exit 1
+fi
+: > "$state/disks"
+cdroms=0
+for arg in "$@"; do
+  case "$arg" in
+    --disk=path=*)
+      path=${arg#--disk=path=}
+      path=${path%%,*}
+      case "$arg" in
+        *device=cdrom*)
+          cdroms=$((cdroms + 1))
+          target=$(echo "sda sdb sdc sdd" | cut -d " " -f "$cdroms")
+          ;;
+        *)
+          target=vda
+          ;;
+      esac
+      echo " $target      $path" >> "$state/disks"
+      ;;
+  esac
+done
 echo "<domain type='test'><name>stand-in</name></domain>"

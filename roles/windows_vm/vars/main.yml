@@ -16,6 +16,13 @@ windows_vm_generic_keys:
 windows_vm_product_key: "{{ windows_vm_generic_keys.get(windows_vm_edition, '') }}"
 windows_vm_computer_name: "{{ (windows_vm_name | upper | regex_replace('[^A-Z0-9-]', '-'))[:15] }}"
 
+# What a local Windows account may be called. The same rule is in module.yml, where it
+# is applied as the answer is typed; here it stops an answers file edited by hand.
+windows_vm_user_pattern: '^(?!(?i:administrator|guest|defaultaccount|wdagutilityaccount|system)$)[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,18}[A-Za-z0-9_-])?$'
+windows_vm_user_rule: >-
+  1 to 20 letters, digits, spaces, dots, dashes or underscores, beginning with a letter
+  or digit; a local account, not an e-mail address or one of Windows' built-in names
+
 # The driver Windows Setup needs before it can see a virtio disk. It is on the virtio
 # driver CD, which is the second CD drive: E: in Setup, after the Windows ISO (D:).
 # The other virtio drivers are installed at the first logon, from the same CD.
@@ -89,6 +96,7 @@ windows_vm_argv_base:
   - --graphics=spice
   - --video=qxl
   - --sound=ich9
+  - --channel=unix,target.type=virtio,target.name=org.qemu.guest_agent.0
   - --import
   - --noautoconsole
   - --print-xml

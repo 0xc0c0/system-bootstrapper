@@ -9,6 +9,44 @@
   check_mode: false
   when: sb_live
 
+- name: Read the state of the existing VM
+  ansible.builtin.command:
+    argv: [virsh, --connect, "{{ windows_vm_connect }}", domstate, "{{ windows_vm_name }}"]
+  become: true
+  register: windows_vm_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - sb_live
+    - (windows_vm_dom.rc | default(1)) == 0
+
+# A Windows install that never got going leaves a disk image that is still almost empty.
+- name: Measure what the existing VM's disk holds
+  ansible.builtin.command:
+    argv: [qemu-img, info, --force-share, --output=json, "{{ windows_vm_disk }}"]
+  become: true
+  register: windows_vm_disk_info
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - sb_live
+    - (windows_vm_dom.rc | default(1)) == 0
+
+# The definition that an earlier run saved shows that the VM is this module's own.
+# Without root the directory cannot be read, and the VM then counts as someone else's.
+- name: Look for the definition an earlier run saved
+  ansible.builtin.stat:
+    path: "{{ windows_vm_work_dir }}/domain.xml"
+    get_checksum: false
+  become: true
+  register: windows_vm_saved_definition
+  failed_when: false
+  when:
+    - sb_live
+    - (windows_vm_dom.rc | default(1)) == 0
+
 - name: Look for the Windows installer ISO
   ansible.builtin.stat:
     path: "{{ windows_vm_iso }}"
@@ -16,20 +54,51 @@
   register: windows_vm_iso_stat
   when: windows_vm_iso | length > 0
 
+# Once copied, the download is no longer needed and may have been deleted.
+- name: Look for the copy of the Windows ISO that an earlier run made
+  ansible.builtin.stat:
+    path: "{{ windows_vm_iso_dest }}"
+    get_checksum: false
+  become: true
+  register: windows_vm_iso_copy
+  when: sb_live
+
 - name: Look for libvirt's image directory
   ansible.builtin.stat:
     path: "{{ windows_vm_images }}"
   register: windows_vm_images_dir
   when: sb_live
 
-- name: Work out what is left to do
+- name: Work out what is there
   ansible.builtin.set_fact:
     windows_vm_exists: "{{ sb_live and (windows_vm_dom.rc | default(1)) == 0 }}"
-    windows_vm_have_iso: "{{ (windows_vm_iso_stat.stat | default({})).exists | default(false) }}"
+    windows_vm_shut_off: "{{ (windows_vm_state.stdout | default('')) | trim == 'shut off' }}"
+    windows_vm_disk_used: >-
+      {{ ((windows_vm_disk_info.stdout | from_json)['actual-size'] | int)
+         if (windows_vm_disk_info.rc | default(1)) == 0 else -1 }}
+    windows_vm_have_iso: >-
+      {{ ((windows_vm_iso_stat.stat | default({})).exists | default(false))
+         or ((windows_vm_iso_copy.stat | default({})).exists | default(false)) }}
     # The build needs the hypervisor, which a dry run on a fresh machine only simulates.
     windows_vm_can_preview: >-
       {{ not (sb_live and ansible_check_mode)
          or ((windows_vm_images_dir.stat | default({})).exists | default(false)) }}
+
+# An unattended install that failed leaves a VM behind which "exists" but holds no
+# Windows. While it runs it is left alone; once it is off, it is built again. That
+# only ever happens to a VM this module defined, and whose disk is still empty.
+- name: Work out whether Windows was ever installed
+  ansible.builtin.set_fact:
+    windows_vm_never_installed: >-
+      {{ windows_vm_exists and windows_vm_unattended
+         and ((windows_vm_saved_definition.stat | default({})).exists | default(false))
+         and (windows_vm_disk_used | int) >= 0
+         and (windows_vm_disk_used | int) < (windows_vm_empty_disk_mib | int) * 1048576 }}
+
+- name: Work out what is left to do
+  ansible.builtin.set_fact:
+    windows_vm_rebuild: "{{ windows_vm_never_installed and windows_vm_shut_off }}"
+    windows_vm_build: "{{ not windows_vm_exists or (windows_vm_never_installed and windows_vm_shut_off) }}"
 
 - name: Explain that the Windows ISO is missing
   ansible.builtin.debug:
@@ -38,7 +107,7 @@
       Download one from https://www.microsoft.com/software-download/windows11
       and run: sb apply --reconfigure -m windows_vm
   when:
-    - not windows_vm_exists
+    - windows_vm_build
     - not windows_vm_have_iso
 
 - name: Explain why the build is not previewed
@@ -47,17 +116,49 @@
       The hypervisor is not installed yet, so this dry run cannot preview the VM build.
       An apply installs it first and then builds the VM.
   when:
-    - not windows_vm_exists
+    - windows_vm_build
     - windows_vm_have_iso
     - not windows_vm_can_preview
 
-# Everything below happens once. A VM that already exists is never touched again.
+- name: Explain that the running VM holds no Windows
+  ansible.builtin.debug:
+    msg: >-
+      VM {{ windows_vm_name }} is running, but nothing is installed on its disk. If
+      Windows Setup is not getting anywhere in its window, switch the VM off
+      (virsh --connect {{ windows_vm_connect }} destroy {{ windows_vm_name }}) and run
+      sb apply -m windows_vm again: a VM that is off and still empty is built afresh.
+  when:
+    - windows_vm_never_installed
+    - not windows_vm_shut_off
+
+- name: Explain that the VM is built again
+  ansible.builtin.debug:
+    msg: >-
+      VM {{ windows_vm_name }} exists, but it is off and nothing was ever installed on
+      its disk, so it is built again and the unattended install starts over.
+  when:
+    - windows_vm_rebuild
+    - windows_vm_have_iso
+    - windows_vm_can_preview
+
+# Everything below happens once. A VM that holds an installed Windows, or that is
+# running, is never touched again.
 - name: Build the Windows VM
   when:
-    - not windows_vm_exists
+    - windows_vm_build
     - windows_vm_have_iso
     - windows_vm_can_preview
   block:
+    # Windows Setup only finds out at the very end, after everything is copied.
+    - name: Check the Windows account name
+      ansible.builtin.assert:
+        that: windows_vm_user is match(windows_vm_user_pattern)
+        fail_msg: >-
+          '{{ windows_vm_user }}' cannot be the name of a local Windows account:
+          {{ windows_vm_user_rule }}. Run: sb apply --reconfigure -m windows_vm
+        quiet: true
+      when: windows_vm_unattended
+
     - name: Create the VM's working directory
       ansible.builtin.file:
         path: "{{ sb_root }}{{ windows_vm_work_dir }}"
@@ -67,12 +168,17 @@
       register: windows_vm_dir
 
     # libvirt cannot read from a private home directory, so the ISO gets its own copy.
+    # Without the download, the copy an earlier run made is used as it is.
     - name: Copy the Windows ISO to libvirt's image directory
-      ansible.builtin.command:
-        argv: [install, -m, "0644", "{{ windows_vm_iso }}", "{{ windows_vm_iso_dest }}"]
-        creates: "{{ windows_vm_iso_dest }}"
+      ansible.builtin.copy:
+        src: "{{ windows_vm_iso }}"
+        dest: "{{ windows_vm_iso_dest }}"
+        remote_src: true
+        mode: "0644"
       become: true
-      when: sb_live
+      when:
+        - sb_live
+        - (windows_vm_iso_stat.stat | default({})).exists | default(false)
 
     - name: Download the virtio driver ISO
       ansible.builtin.get_url:
@@ -144,12 +250,44 @@
         - sb_live
         - windows_vm_unattended
 
+    # The disk of a VM that is built again holds nothing, and a new one has the size
+    # that is wanted now.
+    - name: Remove the empty disk of the VM that was never installed
+      ansible.builtin.file:
+        path: "{{ windows_vm_disk }}"
+        state: absent
+      become: true
+      when:
+        - sb_live
+        - windows_vm_rebuild
+
     - name: Create the virtual disk
       ansible.builtin.command:
         argv: [qemu-img, create, -f, qcow2, "{{ windows_vm_disk }}", "{{ windows_vm_disk_gb | int }}G"]
         creates: "{{ windows_vm_disk }}"
       become: true
       when: sb_live
+
+    # Only the VM should read what Windows keeps on it. libvirt hands the file to QEMU
+    # when the VM starts and takes it back afterwards.
+    - name: Keep the virtual disk private
+      ansible.builtin.file:
+        path: "{{ windows_vm_disk }}"
+        mode: "0600"
+      become: true
+      when:
+        - sb_live
+        - not ansible_check_mode
+
+    # virt-install refuses a name that is in use, so the VM that was never installed
+    # goes first, with the firmware settings and the TPM state it never used.
+    - name: Take back the definition of the VM that was never installed
+      ansible.builtin.command:
+        argv: [virsh, --connect, "{{ windows_vm_connect }}", undefine, --nvram, --tpm, "{{ windows_vm_name }}"]
+      become: true
+      when:
+        - sb_live
+        - windows_vm_rebuild
 
     - name: Generate the VM definition
       ansible.builtin.command:
@@ -169,9 +307,9 @@
         - sb_live
         - not ansible_check_mode
 
-    # From here on libvirt knows the VM. Should it not start, its definition is taken
+    # From here on libvirt knows the VM. Should the install not start, the VM is taken
     # back, so that the next run builds it again and does not find a VM that "exists".
-    - name: Define and start the VM
+    - name: Define the VM and start the install
       block:
         - name: Define the VM
           ansible.builtin.command:
@@ -187,22 +325,46 @@
             - sb_live
             - windows_vm_unattended
 
-        # The DVD only boots when a key is pressed at its prompt, so Enter is pressed for
-        # a short while. After Setup's first reboot the disk boots and no key is needed.
+        # The DVD only boots when a key is pressed at its prompt. Enter is pressed once
+        # a second until the VM reads the DVD in earnest, which shows that it boots from
+        # it, and not once more: a key that arrives later would land in Windows Setup.
+        # After Setup's first reboot the disk boots and no key is needed.
         - name: Press Enter at the DVD's boot prompt
           ansible.builtin.shell: |
+            dvd=$(virsh --connect {{ windows_vm_connect | quote }} domblklist {{ windows_vm_name | quote }} \
+              | awk -v iso={{ windows_vm_iso_dest | quote }} '$2 == iso {print $1}')
+            if [ -z "$dvd" ]; then
+              echo "The VM has no drive that holds {{ windows_vm_iso_dest }}." >&2
+              exit 1
+            fi
             for i in $(seq 1 {{ windows_vm_boot_key_seconds | int }}); do
+              bytes=$(virsh --connect {{ windows_vm_connect | quote }} domblkstat {{ windows_vm_name | quote }} "$dvd" \
+                | awk '$2 == "rd_bytes" {print $3}')
+              if [ "${bytes:-0}" -gt {{ (windows_vm_boot_read_mib | int) * 1048576 }} ]; then
+                exit 0
+              fi
               virsh --connect {{ windows_vm_connect | quote }} send-key {{ windows_vm_name | quote }} KEY_ENTER >/dev/null 2>&1 || true
               sleep 1
             done
+            echo "The VM did not boot from the Windows DVD within {{ windows_vm_boot_key_seconds | int }} seconds." >&2
+            exit 1
           become: true
           changed_when: false
           when:
             - sb_live
             - windows_vm_unattended
       rescue:
-        # Only a VM that this run defined gets here, and its disk has never been booted.
-        - name: Take back the definition of the VM that did not start
+        # Only a VM that this run defined gets here, and nothing is installed on it.
+        - name: Switch off the VM whose install did not start
+          ansible.builtin.command:
+            argv: [virsh, --connect, "{{ windows_vm_connect }}", destroy, "{{ windows_vm_name }}"]
+          become: true
+          register: windows_vm_destroy
+          changed_when: windows_vm_destroy.rc == 0
+          failed_when: false
+          when: sb_live
+
+        - name: Take back the definition of that VM
           ansible.builtin.command:
             argv: [virsh, --connect, "{{ windows_vm_connect }}", undefine, --nvram, --tpm, "{{ windows_vm_name }}"]
           become: true
@@ -211,8 +373,8 @@
           failed_when: false
           when: sb_live
 
-        - name: Stop, because the VM did not start
+        - name: Stop, because the Windows install did not start
           ansible.builtin.fail:
             msg: >-
-              The VM did not start. Its definition was taken back; fix the error above and
-              run sb apply again.
+              The Windows install did not start. The VM was taken back; fix the error above
+              and run sb apply again.

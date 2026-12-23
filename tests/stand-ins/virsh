@@ -1,37 +1,71 @@
 #!/bin/sh
 # Stand-in for virsh, used by tests/scratch-run.sh. It keeps the state of one VM as
 # files in $SB_FAKE_LIBVIRT and logs every call, so the test can see what the
-# windows_vm module did. A file named fail-start in that directory makes `start` fail.
+# windows_vm module did. Files in that directory steer it:
+#   fail-start    `start` fails
+#   no-dvd-boot   the VM never reads the Windows DVD, as if no key reached its prompt
 set -eu
 state="$SB_FAKE_LIBVIRT"
 echo "virsh $*" >> "$state/calls"
 [ "$1" = "--connect" ] && shift 2
 action="$1"
 shift
+
+defined() {
+  [ -e "$state/defined" ] || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+}
+
 case "$action" in
   dominfo)
-    [ -e "$state/defined" ] || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+    defined "$1"
+    ;;
+  domstate)
+    defined "$1"
+    if [ -e "$state/running" ]; then echo "running"; else echo "shut off"; fi
     ;;
   define)
     [ -s "$1" ] || { echo "error: $1 holds no definition" >&2; exit 1; }
+    [ ! -e "$state/defined" ] || { echo "error: a domain of that name exists already" >&2; exit 1; }
     : > "$state/defined"
     ;;
   start)
-    [ -e "$state/defined" ] || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+    defined "$1"
     if [ -e "$state/fail-start" ]; then
       echo "error: Failed to start domain '$1'" >&2
       echo "error: stand-in: the start was refused on purpose" >&2
       exit 1
     fi
     : > "$state/running"
+    : > "$state/keys"
+    ;;
+  domblklist)
+    defined "$1"
+    echo " Target   Source"
+    echo "------------------"
+    cat "$state/disks"
+    ;;
+  domblkstat)
+    # A VM reads its DVD in earnest once a key was pressed at the DVD's boot prompt.
+    keys=$(wc -l < "$state/keys")
+    if [ -e "$state/no-dvd-boot" ] || [ "$keys" -eq 0 ]; then
+      bytes=1273856
+    else
+      bytes=$((keys * 104857600))
+    fi
+    echo "$2 rd_req 100"
+    echo "$2 rd_bytes $bytes"
     ;;
   send-key)
     [ -e "$state/running" ] || exit 1
     echo "$2" >> "$state/keys"
     ;;
+  destroy)
+    [ -e "$state/running" ] || { echo "error: the domain is not running" >&2; exit 1; }
+    rm -f "$state/running"
+    ;;
   undefine)
     [ -e "$state/defined" ] || { echo "error: failed to get domain" >&2; exit 1; }
-    rm -f "$state/defined" "$state/running"
+    rm -f "$state/defined"
     ;;
   *)
     echo "stand-in virsh: unexpected call: $action $*" >&2

@@ -146,11 +146,18 @@ machine owner key before it will load. That enrollment needs you at the firmware
 prompt, so it is not automated; `sb check` tells you when it is the problem.
 
 **windows_vm.** Download the Windows 11 ISO yourself first; Microsoft offers no
-scriptable download. The VM is created once and never modified after that. The
+scriptable download. The VM is created once and never modified after that, with one
+exception: a VM whose unattended install never got anywhere. Once it is switched off
+(`virsh --connect qemu:///system destroy NAME`) and its disk is still empty, the next
+`sb apply` builds it again, and `sb check` tells whether Windows is on the disk. The
 unattended install uses a generic installation key to select the edition, which does
-not activate Windows. If Setup cannot see the disk, set `windows_vm_disk_bus: sata`
-in your answers file, delete the VM, and apply again. When Windows is running, change
-the account password and eject the three CD images.
+not activate Windows, and creates a local account: a name of up to 20 characters, not
+an e-mail address. A Microsoft, work or school account can be added in Windows later.
+If Setup cannot see the disk, set `windows_vm_disk_bus: sata` in your answers file,
+switch the VM off, and apply again. When Windows is running, change the account
+password and eject the three CD images. A VM started by hand before Windows is
+installed needs a key pressed in its window at "Press any key to boot from CD or
+DVD", within five seconds; `sb` does that itself.
 
 ## Adding a module
 
@@ -170,7 +177,9 @@ roles/my_thing/
 `module.yml` keys: `title`, `description`, `kind` (`core` or `optional`), `order`
 (lower runs first), `root` (does it need sudo), `default` and `detect` (preselection
 for optional modules), `requires` (other modules), `questions`, `steps`, `checks`,
-`message` (printed after an apply). The existing modules are the reference.
+`message` (printed after an apply). The existing modules are the reference. A
+question can carry `match`, a regular expression its answer has to match in full, and
+`match_help`, the same rule in words; `sb` then refuses other answers as they are typed.
 
 Conventions the tests enforce:
 

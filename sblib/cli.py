@@ -157,12 +157,22 @@ def resolve_questions(modules, answers, prompter, reconfigure, strict=True, ask_
                     saved = question.coerce(answers.vars[question.var])
                 except (ValueError, TypeError):
                     saved = None
+            # A saved answer that the question no longer accepts is asked again.
+            rejected = question.problem(saved)
+            if rejected:
+                if not prompter.interactive and strict:
+                    raise UserError(
+                        f"{module.name}: the saved value for '{question.var}' ({question.prompt}) "
+                        f"cannot be used: {rejected}. Run sb without --yes, or change it in {answers.path}"
+                    )
+                ui.line("warn", f"{module.name}: the saved answer for \"{question.prompt}\" cannot be used: {rejected}")
+                saved = None
             if saved is not None and not reconfigure:
                 value = saved
             else:
                 default = saved if saved is not None else question.initial()
                 unanswered = default is None or (question.required and default == "")
-                if prompter.interactive and (ask_all or unanswered):
+                if prompter.interactive and (ask_all or unanswered or rejected):
                     if not announced_section:
                         ui.section("Questions")
                         announced_section = True
@@ -171,7 +181,7 @@ def resolve_questions(modules, answers, prompter, reconfigure, strict=True, ask_
                         announced_module = True
                     value = prompter.ask(question, default)
                 else:
-                    value = default
+                    value = None if question.problem(default) else default
             if value in (None, ""):
                 if question.required and strict:
                     raise UserError(

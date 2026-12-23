@@ -38,6 +38,8 @@ the user-facing description; this file is what to know before changing the code.
 - A literal system path in `path:`/`dest:` starts with `{{ sb_root }}` unless the task
   is guarded by `sb_live`.
 - Question variables are named `<module>_...` and have a default in `defaults/main.yml`.
+  A question with `match` (a rule for its answer) also has `match_help`, and its
+  default passes the rule.
   Other role defaults use the same prefix: `sb` passes a `<module>_...` value found in
   host.yml on to Ansible when that module is in the run, which is how a machine
   overrides a default nobody is asked about.

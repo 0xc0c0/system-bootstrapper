@@ -18,7 +18,7 @@ sys.path.insert(0, str(REPO))
 
 from sblib.answers import Answers  # noqa: E402
 from sblib.cli import host_overrides, resolve_questions  # noqa: E402
-from sblib.modules import discover, resolve  # noqa: E402
+from sblib.modules import Question, discover, resolve  # noqa: E402
 from sblib.prompts import Prompter  # noqa: E402
 from sblib.util import UserError, matches, passwordless_sudo, render, sudo_ready  # noqa: E402
 
@@ -94,7 +94,21 @@ class Modules(unittest.TestCase):
         for module in self.modules:
             for question in module.questions:
                 with self.subTest(module=module.name, var=question.var):
-                    question.coerce(question.default)
+                    self.assertIsNone(question.problem(question.coerce(question.default)))
+                    if question.match:
+                        self.assertTrue(question.match_help, "a rule needs its wording in match_help")
+
+    def test_windows_account_rule_is_the_same_for_sb_and_for_the_role(self):
+        """sb refuses a bad name as it is typed; the role refuses one written into host.yml."""
+        module = next(m for m in self.modules if m.name == "windows_vm")
+        question = next(q for q in module.questions if q.var == "windows_vm_user")
+        role = yaml.safe_load((module.path / "vars" / "main.yml").read_text())
+        self.assertEqual(role["windows_vm_user_pattern"], "^" + question.match + "$")
+        self.assertEqual(" ".join(role["windows_vm_user_rule"].split()), " ".join(question.match_help.split()))
+        for name in ("coco", "Ben Smith", "a", "x" * 20, "a-b_c.d"):
+            self.assertIsNone(question.problem(name), name)
+        for name in ("someone@example.org", "Administrator", "guest", "x" * 21, "ends.", " lead", "o'brien"):
+            self.assertIsNotNone(question.problem(name), name)
 
 
 class RoleConventions(unittest.TestCase):
@@ -275,6 +289,34 @@ class Helpers(unittest.TestCase):
                 "sb_root": "/elsewhere",               # not a module setting at all
             })
             self.assertEqual(host_overrides(selected, modules, answers), {"windows_vm_timezone": "UTC"})
+
+    def test_a_saved_answer_that_breaks_its_rule_is_not_used(self):
+        modules = resolve(discover(REPO), ["windows_vm"])
+        with tempfile.TemporaryDirectory() as scratch:
+            answers = Answers(Path(scratch) / "host.yml")
+            answers.vars["windows_vm_user"] = "someone@example.org"
+            with self.assertRaises(UserError) as stopped:        # a quiet run says what is wrong
+                resolve_questions(modules, answers, Prompter(False), False)
+            self.assertIn("windows_vm_user", str(stopped.exception))
+            with mock.patch("sblib.cli.ui.line"):                # the checks go on with the default
+                values = resolve_questions(modules, answers, Prompter(False), False, strict=False)
+            self.assertNotEqual(values.get("windows_vm_user"), "someone@example.org")
+
+    def test_an_answer_that_breaks_its_rule_is_asked_again(self):
+        question = Question(var="x_name", prompt="Name", match="[a-z]+", match_help="lower-case letters only")
+        self.assertEqual(question.problem("Not This"), "lower-case letters only")
+        self.assertIsNone(question.problem(""))                  # an empty answer is `required`'s business
+        replies = iter(["Not This", "valid"])
+        with mock.patch("builtins.input", lambda _prompt: next(replies)), mock.patch("sblib.prompts.ui.line") as said:
+            self.assertEqual(Prompter(False).ask(question, ""), "valid")
+        said.assert_called_once_with("warn", "lower-case letters only")
+
+    def test_an_answers_file_of_the_wrong_shape_is_reported(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "host.yml"
+            path.write_text("modules: [base, git]\n")
+            with self.assertRaises(UserError):
+                Answers.load(path)
 
     def test_missing_required_answer_stops_a_quiet_run(self):
         modules = resolve(discover(REPO), ["git"])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,6 +17,7 @@ _MODULE_KEYS = {
 }
 _QUESTION_KEYS = {
     "var", "prompt", "type", "default", "default_cmd", "choices", "when", "required", "help",
+    "match", "match_help",
 }
 _CHECK_KEYS = {"name", "command", "hint", "when", "only_if", "warn", "show", "sudo"}
 _STEP_KEYS = {"name", "command", "unless", "when", "foreach", "after"}
@@ -32,6 +34,14 @@ class Question:
     when: dict | None = None
     required: bool = False
     help: str | None = None
+    match: str | None = None        # a regular expression the whole answer must match
+    match_help: str | None = None   # says in words what `match` allows
+
+    def problem(self, value: object) -> str | None:
+        """Why this value cannot be used, or None when it can. Empty values are `required`'s business."""
+        if self.match and value not in (None, "") and not re.fullmatch(self.match, str(value)):
+            return self.match_help or f"it has to match {self.match}"
+        return None
 
     def initial(self) -> object:
         """The value offered before the user has answered anything."""
@@ -140,6 +150,11 @@ def _load(role_dir: Path) -> Module:
             raise UserError(f"{source}: question {question.var}: unknown type {question.type!r}")
         if question.type == "choice" and not question.choices:
             raise UserError(f"{source}: question {question.var}: 'choices' is required")
+        if question.match:
+            try:
+                re.compile(question.match)
+            except re.error as error:
+                raise UserError(f"{source}: question {question.var}: 'match' is not a regular expression: {error}")
         questions.append(question)
 
     checks = []

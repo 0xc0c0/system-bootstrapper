@@ -9,8 +9,11 @@
 #      an ISO, and the VM definition comes out as designed on libvirt's test driver.
 #   6. Where xorriso and qemu-img are installed: the Windows VM is built for real, but
 #      against stand-in virsh and virt-install commands (tests/stand-ins). A VM that
-#      does not start must fail the module and leave nothing behind; the next run must
-#      build it; the run after that must leave the VM alone.
+#      does not start, or does not boot from the DVD, must fail the module and leave
+#      nothing behind, and so must an account name that Windows would refuse. The
+#      next run must build the VM and stop pressing Enter as soon as the DVD boots.
+#      A VM that runs is left alone; one that is off and still empty is built again,
+#      but only if this module defined it; one that holds Windows is never touched.
 #   7. Answering no to "Turn IPv6 off" after a yes must undo it, and only once.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
@@ -58,7 +61,7 @@ json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
 # Stage 6 runs the module as on a real system (no sb_root), so every path it uses is
 # given here, inside the scratch tree. The connection address is the harmless test
 # driver in case a real virsh is ever reached.
-json.dump({
+vm_build = {
     "sb_modules": ["windows_vm"],
     "sb_needs_root": False,
     "windows_vm_connect": "test:///default",
@@ -67,9 +70,15 @@ json.dump({
     "windows_vm_work_dir": f"{work}/vm-build/work",
     "windows_vm_iso": f"{work}/windows.iso",
     "windows_vm_virtio_url": f"file://{work}/vm-build/virtio-src.iso",
+    "windows_vm_user": "tester",
     "windows_vm_password": "scratch & <test>",
-    "windows_vm_boot_key_seconds": 2,
-}, open(f"{work}/vars-vm-build.json", "w"))
+    "windows_vm_boot_key_seconds": 3,
+    "windows_vm_disk_gb": 1,
+    "windows_vm_empty_disk_mib": 1,      # so that 2 MiB on the disk can stand for Windows
+}
+json.dump(vm_build, open(f"{work}/vars-vm-build.json", "w"))
+json.dump({**vm_build, "windows_vm_user": "someone@example.org"}, open(f"{work}/vars-vm-badname.json", "w"))
+json.dump({**vm_build, "windows_vm_disk_gb": 2}, open(f"{work}/vars-vm-rebuild.json", "w"))
 PY
 
 # Every per-user location is pointed into the scratch home, so nothing that honours
@@ -130,19 +139,30 @@ fi
 
 build_stage=skipped
 vm_fail_rc=0
+vm_noboot_rc=0
+vm_badname_rc=0
 if command -v xorriso >/dev/null && command -v qemu-img >/dev/null; then
   echo "== 6. Windows VM build against stand-in virsh and virt-install"
   build_stage=run
   state="$work/vm-build/state"
   mkdir -p "$work/vm-build/images" "$state"
   echo "not a real driver CD" > "$work/vm-build/virtio-src.iso"
-  #   build <report-name>: one run of the module; the stand-ins' call log is kept per run
+  #   build <report-name> [vars-file]: one run of the module; the stand-ins' call log
+  #   is kept per run
   build() {
     local rc=0
-    PATH="$repo/tests/stand-ins:$PATH" SB_FAKE_LIBVIRT="$state" play "$1" vars-vm-build.json || rc=$?
+    PATH="$repo/tests/stand-ins:$PATH" SB_FAKE_LIBVIRT="$state" play "$1" "${2:-vars-vm-build.json}" || rc=$?
     mv "$state/calls" "$work/vm-build/calls-$1"
     return "$rc"
   }
+  # An account name that Windows would refuse, at the end of Setup: nothing is made.
+  set +e
+  build vm-badname vars-vm-badname.json
+  vm_badname_rc=$?
+  set -e
+  ls -A "$work/vm-build/images" > "$work/vm-build/made-for-badname"
+  [ -e "$work/vm-build/work" ] && echo work >> "$work/vm-build/made-for-badname"
+  # A VM that cannot be started, then one that never boots from the DVD.
   touch "$state/fail-start"
   set +e
   build vm-fail
@@ -150,8 +170,31 @@ if command -v xorriso >/dev/null && command -v qemu-img >/dev/null; then
   set -e
   [ -e "$state/defined" ] && touch "$work/vm-build/left-behind"
   rm "$state/fail-start"
+  touch "$state/no-dvd-boot"
+  set +e
+  build vm-noboot
+  vm_noboot_rc=$?
+  set -e
+  { [ -e "$state/defined" ] || [ -e "$state/running" ]; } && touch "$work/vm-build/left-behind-noboot"
+  rm "$state/no-dvd-boot"
+  # The build, and a second run while "Windows Setup" is still at work.
   build vm-1
   build vm-2
+  # Off and still empty, but without the definition this module saves: not its VM.
+  rm "$state/running"
+  mv "$work/vm-build/work/domain.xml" "$work/vm-build/domain.xml.aside"
+  build vm-foreign
+  mv "$work/vm-build/domain.xml.aside" "$work/vm-build/work/domain.xml"
+  # Off and still empty, as after a Setup that failed: built again, with a disk of the
+  # size wanted now, and from the ISO copy, because the download is gone.
+  mv "$work/windows.iso" "$work/windows.iso.aside"
+  build vm-3 vars-vm-rebuild.json
+  mv "$work/windows.iso.aside" "$work/windows.iso"
+  qemu-img info --output=json "$work/vm-build/images/win11.qcow2" > "$work/vm-build/disk-after-rebuild.json"
+  # Windows is on the disk and the VM is off: nothing to do, ever again.
+  qemu-io -f qcow2 -c "write 0 2M" "$work/vm-build/images/win11.qcow2" >/dev/null
+  rm "$state/running"
+  build vm-4
 else
   echo "== 6. skipped: xorriso or qemu-img is not installed"
 fi
@@ -162,11 +205,12 @@ cp "$root/etc/default/grub" "$work/grub-ipv6-off"
 play ipv6-on-1 vars-ipv6-on.json
 play ipv6-on-2 vars-ipv6-on.json
 
-python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" <<'PY'
+python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" "$vm_noboot_rc" "$vm_badname_rc" <<'PY'
 import json, os, stat, subprocess, sys
 import xml.etree.ElementTree as ET
 work, root, keep_going_rc, vm_stage = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
-build_stage, vm_fail_rc = sys.argv[5], int(sys.argv[6])
+build_stage = sys.argv[5]
+vm_fail_rc, vm_noboot_rc, vm_badname_rc = (int(value) for value in sys.argv[6:9])
 
 def load(name):
     with open(f"{work}/report-{name}.jsonl") as handle:
@@ -281,35 +325,83 @@ if build_stage == "run":
             return [line.split()[3] if line.startswith("virsh --connect") else line.split()[0]
                     for line in handle]
 
-    failed = [row for row in load("vm-fail") if row["status"] == "failed"]
-    if vm_fail_rc == 0 or not failed:
-        problems.append("VM BUILD   a VM that did not start was not reported as a failure")
-    elif failed[0]["task"] != "Start the unattended Windows install" \
-            or failed[0]["msg"] != "error: stand-in: the start was refused on purpose":
-        problems.append(f"VM BUILD   the failure was reported as {failed[0]['task']!r}: {failed[0]['msg']!r}")
-    if calls("vm-fail") != ["dominfo", "virt-install", "define", "start", "undefine"]:
-        problems.append(f"VM BUILD   a failed start led to these calls: {calls('vm-fail')}")
+    def failures(name):
+        return [(row["task"], row["msg"]) for row in load(name) if row["status"] == "failed"]
+
+    def notes(name):
+        return [row["task"] for row in load(name) if row["status"] == "ok" and row["action"].endswith("debug")]
+
+    def expect(name, wanted, what):
+        if calls(name) != wanted:
+            problems.append(f"VM BUILD   {what}: the calls were {calls(name)}")
+
+    built = ["virt-install", "define", "start", "domblklist", "domblkstat", "send-key", "domblkstat"]
+
+    # An account name Windows would refuse: reported before anything is made.
+    failed = failures("vm-badname")
+    if (vm_badname_rc == 0 or len(failed) != 1 or failed[0][0] != "Check the Windows account name"
+            or "cannot be the name of a local Windows account" not in failed[0][1]):
+        problems.append(f"VM BUILD   an account name Windows refuses was reported as {failed}")
+    expect("vm-badname", ["dominfo"], "an account name Windows refuses")
+    with open(f"{build}/made-for-badname") as handle:
+        if handle.read().strip():
+            problems.append("VM BUILD   files were made for a VM whose account name Windows refuses")
+
+    # A start that fails, and a VM that never boots from the DVD: reported, and undone.
+    failed = failures("vm-fail")
+    if vm_fail_rc == 0 or not failed or failed[0] != (
+            "Start the unattended Windows install", "error: stand-in: the start was refused on purpose"):
+        problems.append(f"VM BUILD   a VM that did not start was reported as {failed}")
+    expect("vm-fail", ["dominfo", "virt-install", "define", "start", "destroy", "undefine"], "a failed start")
     if os.path.exists(f"{build}/left-behind"):
         problems.append("VM BUILD   the VM that did not start was left defined")
+    failed = failures("vm-noboot")
+    if vm_noboot_rc == 0 or not failed or failed[0] != (
+            "Press Enter at the DVD's boot prompt", "The VM did not boot from the Windows DVD within 3 seconds."):
+        problems.append(f"VM BUILD   a VM that did not boot from the DVD was reported as {failed}")
+    expect("vm-noboot", ["dominfo", "virt-install", "define", "start", "domblklist"]
+           + ["domblkstat", "send-key"] * 3 + ["destroy", "undefine"], "a DVD that did not boot")
+    if os.path.exists(f"{build}/left-behind-noboot"):
+        problems.append("VM BUILD   the VM that did not boot from the DVD was left behind")
 
-    for row in load("vm-1") + load("vm-2"):
-        if row["status"] == "failed":
-            problems.append(f"VM BUILD   {row['task']}: {row['msg']}")
-    if calls("vm-1") != ["dominfo", "virt-install", "define", "start", "send-key", "send-key"]:
-        problems.append(f"VM BUILD   the build made these calls: {calls('vm-1')}")
-    if not (os.path.exists(f"{build}/state/defined") and os.path.exists(f"{build}/state/running")):
-        problems.append("VM BUILD   the VM is not defined and running after the build")
+    for name in ("vm-1", "vm-2", "vm-foreign", "vm-3", "vm-4"):
+        for task, message in failures(name):
+            problems.append(f"VM BUILD   {name}: {task}: {message}")
+
+    # The build: Enter is pressed once, and not again after the DVD is being read.
+    expect("vm-1", ["dominfo"] + built, "the build")
     for name in ("images/sb-win11-windows.iso", "images/virtio-win.iso", "images/win11.qcow2",
                  "images/sb-win11-unattend.iso", "work/autounattend.xml", "work/domain.xml"):
         if not os.path.exists(f"{build}/{name}"):
             problems.append(f"VM BUILD   {name} was not made")
-    for name in ("images/sb-win11-unattend.iso", "work/autounattend.xml", "work/domain.xml"):
+    for name in ("images/win11.qcow2", "images/sb-win11-unattend.iso", "work/autounattend.xml", "work/domain.xml"):
         if os.path.exists(f"{build}/{name}") and stat.S_IMODE(os.stat(f"{build}/{name}").st_mode) != 0o600:
-            problems.append(f"VM BUILD   {name} can be read by others; it holds the first password")
+            problems.append(f"VM BUILD   {name} can be read by others")
 
-    again = [f"{row['task']} ({row['status']})" for row in load("vm-2") if row["status"] == "changed"]
-    if again or calls("vm-2") != ["dominfo"]:
-        problems.append(f"VM BUILD   an existing VM was touched again: {again} {calls('vm-2')}")
+    # While it runs with an empty disk, the VM is left alone and the user is told.
+    expect("vm-2", ["dominfo", "domstate"], "a second run during the install")
+    if notes("vm-2") != ["Explain that the running VM holds no Windows"]:
+        problems.append(f"VM BUILD   a running, empty VM led to these notes: {notes('vm-2')}")
+
+    # Off and empty, but not defined by this module: not touched.
+    expect("vm-foreign", ["dominfo", "domstate"], "an empty VM that this module did not define")
+    again = [row["task"] for row in load("vm-foreign") if row["status"] == "changed"]
+    if again or notes("vm-foreign"):
+        problems.append(f"VM BUILD   a VM this module did not define was touched: {again} {notes('vm-foreign')}")
+
+    # Off and still empty: built again, the old definition going first, with a new disk.
+    expect("vm-3", ["dominfo", "domstate", "undefine"] + built, "the rebuild of a VM that was never installed")
+    if notes("vm-3") != ["Explain that the VM is built again"]:
+        problems.append(f"VM BUILD   the rebuild led to these notes: {notes('vm-3')}")
+    with open(f"{build}/disk-after-rebuild.json") as handle:
+        if json.load(handle)["virtual-size"] != 2 * 1024 ** 3:
+            problems.append("VM BUILD   the VM that was built again kept its old disk")
+
+    # Windows is installed: nothing is touched, whether the VM runs or not.
+    expect("vm-4", ["dominfo", "domstate"], "a run after Windows was installed")
+    again = [row["task"] for row in load("vm-4") if row["status"] == "changed"]
+    if again or notes("vm-4") or not os.path.exists(f"{build}/state/defined"):
+        problems.append(f"VM BUILD   an installed VM was touched: {again} {notes('vm-4')}")
 
 # Stage 7: the first run takes out exactly what turning IPv6 off had added.
 def grub_params(path):
@@ -339,8 +431,9 @@ print("keep-going: the failure was reported, later modules and all handlers ran"
 if vm_stage == "run":
     print("windows vm: the answer ISO and the VM definition are as designed (q35 and UEFI not covered)")
 if build_stage == "run":
-    print("windows vm: a failed start is reported and undone, the next run builds the VM, "
-          "and a built VM is left alone (stand-in libvirt)")
+    print("windows vm: a wrong account name and failed starts are reported and leave nothing behind, "
+          "Enter stops once the DVD boots,\n            an empty VM of sb's own that is off is built again, "
+          "any other is left alone (stand-in libvirt)")
 print("ipv6: turned off in both places, and turned back on without a trace")
 print("All stages passed. Scratch tree left in", work)
 PY
