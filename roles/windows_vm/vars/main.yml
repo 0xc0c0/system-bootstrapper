@@ -16,13 +16,11 @@ windows_vm_generic_keys:
 windows_vm_product_key: "{{ windows_vm_generic_keys.get(windows_vm_edition, '') }}"
 windows_vm_computer_name: "{{ (windows_vm_name | upper | regex_replace('[^A-Z0-9-]', '-'))[:15] }}"
 
-# Drivers that Setup loads from the virtio driver CD. The Windows ISO is the first CD
-# drive (D:) and the driver CD the second (E:). The answer file names E: outright, and
-# also searches the probe letters for the storage drivers in case it is somewhere else.
-windows_vm_drivers: [viostor, vioscsi, NetKVM]
-windows_vm_driver_letters: [E]
-windows_vm_storage_drivers: [viostor, vioscsi]
-windows_vm_probe_letters: [D, E, F, G, H]
+# The driver Windows Setup needs before it can see a virtio disk. It is on the virtio
+# driver CD, which is the second CD drive: E: in Setup, after the Windows ISO (D:).
+# The other virtio drivers are installed at the first logon, from the same CD.
+windows_vm_drivers: "{{ ['viostor'] if windows_vm_disk_bus == 'virtio' else [] }}"
+windows_vm_driver_drive: E
 
 # Windows has its own names for time zones, and Setup stops on one it does not know,
 # so only well-known zones are listed here.

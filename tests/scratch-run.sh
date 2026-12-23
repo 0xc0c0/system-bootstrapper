@@ -201,16 +201,13 @@ try:
     wcm = "{http://schemas.microsoft.com/WMIConfig/2002/State}keyValue"
     drivers = [(node.get(wcm), node.findtext("u:Path", namespaces=ns))
                for node in tree.iterfind(".//u:DriverPaths/u:PathAndCredentials", ns)]
-    keys = [key for key, _ in drivers]
-    if len(drivers) != 3 or len(set(keys)) != 3 or ("2", "E:\\vioscsi\\w11\\amd64") not in drivers:
+    if drivers != [("1", "E:\\viostor\\w11\\amd64")]:
         problems.append(f"ANSWER FILE   driver paths came out as {drivers}")
-    commands = [(node.findtext("u:Order", namespaces=ns), node.findtext("u:Path", namespaces=ns))
-                for node in tree.iterfind(".//u:settings[@pass='windowsPE']//u:RunSynchronousCommand", ns)]
-    expected = ('cmd.exe /c "(for %d in (D E F G H) do if exist %d:\\viostor\\w11\\amd64\\viostor.inf '
-                'drvload %d:\\viostor\\w11\\amd64\\viostor.inf) & exit /b 0"')
-    if [order for order, _ in commands] != ["1", "2"] or commands[0][1] != expected \
-            or any(len(path) > 259 for _, path in commands):   # Setup's limit for a command
-        problems.append(f"ANSWER FILE   driver search commands came out as {commands}")
+    # Setup must be the only one to load the disk driver. A command that loaded it first
+    # made Setup's own driver step fail with 0x80070103, which ended a real install.
+    with open(answer_file) as handle:
+        if "drvload" in handle.read() or tree.find(".//u:settings[@pass='windowsPE']//u:RunSynchronous", ns) is not None:
+            problems.append("ANSWER FILE   a command runs before Setup's driver step; it must not load drivers")
     zones = [node.text for node in tree.iterfind(".//u:TimeZone", ns)]
     zone_file = os.path.realpath("/etc/localtime").split("/zoneinfo/")[-1]
     print(f"answer file: well-formed, password intact, time zone {zones[0] if zones else 'left to Setup'} (host: {zone_file})")
