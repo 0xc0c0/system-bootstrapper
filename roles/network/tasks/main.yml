@@ -1,0 +1,69 @@
+---
+# IPv6 is turned off in two places, because either one alone leaves a gap:
+#
+# - The kernel parameter removes IPv6 itself. The disable_ipv6 sysctls would not hold:
+#   NetworkManager turns IPv6 back on for each interface it brings up.
+# - Many programs still ask DNS for IPv6 addresses when the machine has no IPv6. On a
+#   network that loses those answers, each program then waits 5 seconds for one. The
+#   resolver option no-aaaa stops the question from being sent.
+#
+# NetworkManager's file also marks that this module did it. It is written first and
+# removed last, so an `ipv6.disable=1` that someone added by hand is never taken out.
+
+# --- Off -----------------------------------------------------------------------------
+
+- name: Create the NetworkManager drop-in directory
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/NetworkManager/conf.d"
+    state: directory
+    mode: "0755"
+  become: true
+  register: network_dropin_dir
+  when: network_disable_ipv6 | bool
+
+- name: Stop name lookups from asking for IPv6 addresses
+  ansible.builtin.copy:
+    dest: "{{ sb_root }}/etc/NetworkManager/conf.d/50-sb-network.conf"
+    content: |
+      # Managed by system-bootstrapper (network module).
+      [global-dns]
+      options=no-aaaa
+    mode: "0644"
+  become: true
+  when:
+    - network_disable_ipv6 | bool
+    - not (ansible_check_mode and network_dropin_dir is changed)
+  notify: Reload the NetworkManager configuration
+
+- name: Turn IPv6 off in the kernel
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: grub_param
+  vars:
+    grub_param: ipv6.disable=1
+  when: network_disable_ipv6 | bool
+
+# --- Back on -------------------------------------------------------------------------
+
+- name: Look for an earlier run that turned IPv6 off
+  ansible.builtin.stat:
+    path: "{{ sb_root }}/etc/NetworkManager/conf.d/50-sb-network.conf"
+  register: network_marker
+
+- name: Turn IPv6 back on in the kernel
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: grub_param_absent
+  vars:
+    grub_param: ipv6.disable=1
+  when:
+    - not (network_disable_ipv6 | bool)
+    - network_marker.stat.exists
+
+- name: Let name lookups ask for IPv6 addresses again
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/NetworkManager/conf.d/50-sb-network.conf"
+    state: absent
+  become: true
+  when: not (network_disable_ipv6 | bool)
+  notify: Reload the NetworkManager configuration

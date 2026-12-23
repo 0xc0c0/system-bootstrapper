@@ -74,6 +74,7 @@ the machine looks like it needs them.
 | Module | Kind | What it configures |
 |---|---|---|
 | `base` | core | apt components (contrib, non-free, non-free-firmware), upgrades, everyday tools, optional apt IPv4-only workaround |
+| `network` | core | Turns IPv6 off completely if you ask for it, and back on if you change your mind |
 | `shell` | core | zsh, oh-my-zsh, powerlevel10k, zsh-syntax-highlighting, `~/.local/bin` on PATH |
 | `dotfiles` | core | Clones the dotfiles repo to `~/.dotfiles` and checks it out over `$HOME`, backing up files that differ |
 | `desktop_i3` | core | i3 and session tools; adds one `include` line so fragments in `~/.config/i3/config.d/` load |
@@ -112,6 +113,14 @@ vars:
 ```
 
 ## Notes on some modules
+
+**network.** Turning IPv6 off takes two settings. `ipv6.disable=1` on the kernel command
+line removes it from the machine after a reboot. The resolver option `no-aaaa`, set
+through NetworkManager and active at once, stops programs from asking DNS for IPv6
+addresses, which many do even on a machine without IPv6. That question is what hurts on
+some networks: the answer gets lost, and every newly started program waits 5 seconds for
+it. Try `RES_OPTIONS=no-aaaa getent ahosts github.com` against the same command without
+it to see whether yours is one of them.
 
 **power.** Suspend and hibernate are blocked at the systemd level, so no desktop can
 trigger them. The idle policy is one of `blank-lock`, `blank` or `always-on`. In i3 it

@@ -1,0 +1,10 @@
+---
+# Rewrites /etc/resolv.conf at once and leaves the connections up.
+- name: Reload the NetworkManager configuration
+  ansible.builtin.shell: |
+    if systemctl is-active --quiet NetworkManager.service; then
+      nmcli general reload conf
+    fi
+  become: true
+  changed_when: false
+  when: sb_live

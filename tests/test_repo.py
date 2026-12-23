@@ -197,6 +197,25 @@ class EditRules(unittest.TestCase):
         self.assertEqual(add(key % "quiet xa.b=1", "a.b=1"), key % "quiet xa.b=1 a.b=1")
         self.assertEqual(add('GRUB_CMDLINE_LINUX=""', "a.b=1"), 'GRUB_CMDLINE_LINUX=""')
 
+    def test_grub_parameter_is_removed(self):
+        role_file = "roles/common/tasks/grub_param_absent.yml"
+        rule = self.rule(role_file, "from the GRUB defaults", "ansible.builtin.replace")
+        tidy = self.rule(role_file, "after the removal", "ansible.builtin.replace")
+
+        def remove(line, param):
+            regexp = rule["regexp"].replace("{{ grub_param | regex_escape }}", re.escape(param))
+            line = re.sub(regexp, rule["replace"], line, flags=re.MULTILINE)
+            return re.sub(tidy["regexp"], tidy["replace"], line, flags=re.MULTILINE)
+
+        key = 'GRUB_CMDLINE_LINUX_DEFAULT="%s"'
+        self.assertEqual(remove(key % "quiet a.b=1", "a.b=1"), key % "quiet")
+        self.assertEqual(remove(key % "a.b=1 quiet", "a.b=1"), key % "quiet")
+        self.assertEqual(remove(key % "quiet a.b=1 splash", "a.b=1"), key % "quiet splash")
+        self.assertEqual(remove(key % "a.b=1", "a.b=1"), key % "")
+        for untouched in ("quiet", "", "quiet xa.b=1", "quiet a.b=10", "quiet axb=1"):
+            self.assertEqual(remove(key % untouched, "a.b=1"), key % untouched)
+        self.assertEqual(remove('GRUB_CMDLINE_LINUX="a.b=1"', "a.b=1"), 'GRUB_CMDLINE_LINUX="a.b=1"')
+
 
 class Helpers(unittest.TestCase):
     def test_render(self):

@@ -11,6 +11,7 @@
 #      against stand-in virsh and virt-install commands (tests/stand-ins). A VM that
 #      does not start must fail the module and leave nothing behind; the next run must
 #      build it; the run after that must leave the VM alone.
+#   7. Answering no to "Turn IPv6 off" after a yes must undo it, and only once.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
 # cloned). Uses no sudo and touches nothing outside the scratch directory: package
@@ -48,7 +49,10 @@ json.dump({
     "windows_vm_iso": f"{work}/windows.iso",
     "windows_vm_password": "scratch & <test>",
     "base_apt_force_ipv4": True,
+    "network_disable_ipv6": True,
 }, open(f"{work}/vars.json", "w"))
+json.dump({**common, "sb_modules": ["network"], "network_disable_ipv6": False},
+          open(f"{work}/vars-ipv6-on.json", "w"))
 json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
           open(f"{work}/vars-keep-going.json", "w"))
 # Stage 6 runs the module as on a real system (no sb_root), so every path it uses is
@@ -151,6 +155,12 @@ if command -v xorriso >/dev/null && command -v qemu-img >/dev/null; then
 else
   echo "== 6. skipped: xorriso or qemu-img is not installed"
 fi
+
+echo "== 7. IPv6 off, then on again"
+cp "$root/etc/default/grub" "$work/grub-ipv6-off"
+[ -e "$root/etc/NetworkManager/conf.d/50-sb-network.conf" ] && touch "$work/ipv6-was-off"
+play ipv6-on-1 vars-ipv6-on.json
+play ipv6-on-2 vars-ipv6-on.json
 
 python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" <<'PY'
 import json, os, stat, subprocess, sys
@@ -304,6 +314,26 @@ if build_stage == "run":
     if again or calls("vm-2") != ["dominfo"]:
         problems.append(f"VM BUILD   an existing VM was touched again: {again} {calls('vm-2')}")
 
+# Stage 7: the first run takes out exactly what turning IPv6 off had added.
+def grub_params(path):
+    with open(path) as handle:
+        line = next(line for line in handle if line.startswith("GRUB_CMDLINE_LINUX_DEFAULT="))
+    return line.split('"')[1].split()
+
+off, on = grub_params(f"{work}/grub-ipv6-off"), grub_params(f"{root}/etc/default/grub")
+if "ipv6.disable=1" not in off or not os.path.exists(f"{work}/ipv6-was-off"):
+    problems.append("IPV6   turning it off did not set both the kernel parameter and the resolver option")
+if on != [param for param in off if param != "ipv6.disable=1"]:
+    problems.append(f"IPV6   turning it back on left these kernel parameters: {on}")
+if os.path.exists(f"{root}/etc/NetworkManager/conf.d/50-sb-network.conf"):
+    problems.append("IPV6   turning it back on left the resolver option in place")
+for row in load("ipv6-on-1") + load("ipv6-on-2"):
+    if row["status"] == "failed":
+        problems.append(f"IPV6   {row['task']}: {row['msg']}")
+again = [row["task"] for row in load("ipv6-on-2") if row["status"] == "changed"]
+if again:
+    problems.append(f"IPV6   a second run changed things again: {again}")
+
 for problem in problems:
     print(problem)
 if problems:
@@ -314,5 +344,6 @@ if vm_stage == "run":
 if build_stage == "run":
     print("windows vm: a failed start is reported and undone, the next run builds the VM, "
           "and a built VM is left alone (stand-in libvirt)")
+print("ipv6: turned off in both places, and turned back on without a trace")
 print("All stages passed. Scratch tree left in", work)
 PY

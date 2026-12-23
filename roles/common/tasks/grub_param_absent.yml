@@ -1,0 +1,18 @@
+---
+# Ensure one kernel command-line parameter is not set in GRUB. The caller sets `grub_param`.
+# The parameter goes together with the space before it; when it is the first one there is
+# no such space, and the second task removes the space that is left after it.
+- name: "Remove kernel parameter {{ grub_param }} from the GRUB defaults"
+  ansible.builtin.replace:
+    path: "{{ sb_root }}/etc/default/grub"
+    regexp: '^(GRUB_CMDLINE_LINUX_DEFAULT="[^"]*?)(?:(?<=")|\s+){{ grub_param | regex_escape }}(?=[\s"])'
+    replace: '\1'
+  become: true
+  notify: Update GRUB
+
+- name: Tidy the GRUB kernel parameter list after the removal
+  ansible.builtin.replace:
+    path: "{{ sb_root }}/etc/default/grub"
+    regexp: '^(GRUB_CMDLINE_LINUX_DEFAULT=")\s+'
+    replace: '\1'
+  become: true

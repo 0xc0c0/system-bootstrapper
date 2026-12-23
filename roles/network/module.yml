@@ -1,0 +1,21 @@
+title: Network
+description: Can turn IPv6 off completely, in the kernel and in name lookups.
+kind: core
+order: 15
+questions:
+  - var: network_disable_ipv6
+    prompt: Turn IPv6 off completely on this machine?
+    type: bool
+    default: false
+    default_cmd: "{ test -f /etc/NetworkManager/conf.d/50-sb-network.conf || grep -qw 'ipv6.disable=1' /proc/cmdline; } && echo true"
+    help: "Worth a yes when every new connection first hangs for 5 seconds: some networks lose the IPv6 half of a name lookup. The kernel part needs a reboot."
+checks:
+  - name: IPv6 is off in the kernel
+    command: grep -qw 'ipv6.disable=1' /proc/cmdline
+    when: {network_disable_ipv6: true}
+    warn: true
+    hint: Reboot to pick up the new kernel command line.
+  - name: Name lookups do not ask for IPv6 addresses
+    command: grep -qE '^options[[:space:]](.*[[:space:]])?no-aaaa([[:space:]]|$)' /etc/resolv.conf
+    when: {network_disable_ipv6: true}
+    hint: "Run: sb apply -m network. If that does not help, NetworkManager does not write /etc/resolv.conf here; add the line `options no-aaaa` to it."
