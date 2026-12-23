@@ -56,10 +56,15 @@ def render(text: str, values: dict) -> str:
     return _PLACEHOLDER.sub(sub, text)
 
 
-def matches(when: dict | None, values: dict) -> bool:
-    """`when` maps variable names to a wanted value or a list of acceptable values."""
+def matches(when: dict | list | None, values: dict) -> bool:
+    """`when` maps variable names to a wanted value or a list of acceptable values.
+
+    A list of such mappings matches when any one of them does.
+    """
     if not when:
         return True
+    if isinstance(when, list):
+        return any(matches(alternative, values) for alternative in when)
     for var, wanted in when.items():
         actual = values.get(var)
         if isinstance(wanted, list):

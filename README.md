@@ -180,6 +180,9 @@ for optional modules), `requires` (other modules), `questions`, `steps`, `checks
 `message` (printed after an apply). The existing modules are the reference. A
 question can carry `match`, a regular expression its answer has to match in full, and
 `match_help`, the same rule in words; `sb` then refuses other answers as they are typed.
+`when` on a question, a check or a step maps answers to the values they need to have
+for it to apply (`{windows_vm_install: unattended}`; a list of values means any of
+them), and a list of such mappings applies when one of them holds.
 
 Conventions the tests enforce:
 

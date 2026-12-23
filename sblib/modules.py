@@ -31,7 +31,7 @@ class Question:
     default: object = None
     default_cmd: str | None = None
     choices: list[dict] = field(default_factory=list)
-    when: dict | None = None
+    when: dict | list | None = None
     required: bool = False
     help: str | None = None
     match: str | None = None        # a regular expression the whole answer must match
@@ -76,7 +76,7 @@ class Check:
     name: str
     command: str
     hint: str | None = None
-    when: dict | None = None
+    when: dict | list | None = None
     only_if: str | None = None
     warn: bool = False
     show: bool = False
@@ -88,7 +88,7 @@ class Step:
     name: str
     command: str
     unless: str | None = None
-    when: dict | None = None
+    when: dict | list | None = None
     foreach: str | None = None
     after: str | None = None
 
@@ -124,6 +124,16 @@ def _reject_unknown(what: str, given: dict, allowed: set[str], source: Path) -> 
         raise UserError(f"{source}: unknown {what} key(s): {', '.join(unknown)}")
 
 
+def _check_when(what: str, item: dict, source: Path) -> None:
+    when = item.get("when")
+    alternatives = when if isinstance(when, list) else [when]
+    if when is not None and not all(isinstance(alternative, dict) for alternative in alternatives):
+        raise UserError(
+            f"{source}: {what}: 'when' has to map variables to the values wanted, "
+            "or be a list of such mappings of which one has to hold"
+        )
+
+
 def _load(role_dir: Path) -> Module:
     source = role_dir / "module.yml"
     try:
@@ -145,6 +155,7 @@ def _load(role_dir: Path) -> Module:
         _reject_unknown("question", item, _QUESTION_KEYS, source)
         if "var" not in item or "prompt" not in item:
             raise UserError(f"{source}: every question needs 'var' and 'prompt'")
+        _check_when(f"question {item['var']}", item, source)
         question = Question(**item)
         if question.type not in QUESTION_TYPES:
             raise UserError(f"{source}: question {question.var}: unknown type {question.type!r}")
@@ -162,6 +173,7 @@ def _load(role_dir: Path) -> Module:
         _reject_unknown("check", item, _CHECK_KEYS, source)
         if "name" not in item or "command" not in item:
             raise UserError(f"{source}: every check needs 'name' and 'command'")
+        _check_when(f"check '{item['name']}'", item, source)
         checks.append(Check(**item))
 
     steps = []
@@ -169,6 +181,7 @@ def _load(role_dir: Path) -> Module:
         _reject_unknown("step", item, _STEP_KEYS, source)
         if "name" not in item or "command" not in item:
             raise UserError(f"{source}: every step needs 'name' and 'command'")
+        _check_when(f"step '{item['name']}'", item, source)
         steps.append(Step(**item))
 
     return Module(

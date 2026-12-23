@@ -91,6 +91,29 @@ class Modules(unittest.TestCase):
                     self.assertIn(question.var, defaults or {})
                     self.assertTrue(question.var.startswith(module.name + "_"))
 
+    def test_conditions_name_answers_that_exist(self):
+        """`when` on a question, check or step is silently false for a name nobody is asked."""
+        asked = {question.var for module in self.modules for question in module.questions}
+        for module in self.modules:
+            for item in [*module.questions, *module.checks, *module.steps]:
+                alternatives = item.when if isinstance(item.when, list) else [item.when or {}]
+                for name in [name for alternative in alternatives for name in alternative]:
+                    with self.subTest(module=module.name, item=getattr(item, "var", None) or item.name):
+                        self.assertIn(name, asked)
+
+    def test_a_condition_of_the_wrong_shape_is_reported(self):
+        for when in ("windows_vm_rdp", [{"some_answer": True}, "another_answer"]):
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as scratch:
+                role = Path(scratch) / "roles" / "thing"
+                (role / "tasks").mkdir(parents=True)
+                (role / "tasks" / "main.yml").write_text("---\n")
+                (role / "module.yml").write_text(yaml.safe_dump({
+                    "title": "Thing", "checks": [{"name": "It holds", "command": "true", "when": when}],
+                }))
+                with self.assertRaises(UserError) as stopped:
+                    discover(Path(scratch))
+                self.assertIn("check 'It holds': 'when'", str(stopped.exception))
+
     def test_question_defaults_are_valid(self):
         for module in self.modules:
             for question in module.questions:
@@ -262,6 +285,8 @@ class Helpers(unittest.TestCase):
         self.assertTrue(matches({"mode": ["blank", "blank-lock"], "block": True}, values))
         self.assertFalse(matches({"mode": "always-on"}, values))
         self.assertFalse(matches({"absent": True}, values))
+        self.assertTrue(matches([{"mode": "always-on"}, {"block": True}], values))     # any one of them
+        self.assertFalse(matches([{"mode": "always-on"}, {"block": False}], values))
 
     def test_answers_round_trip_and_question_resolution(self):
         modules = resolve(discover(REPO), ["power", "claude"])
