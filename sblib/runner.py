@@ -15,12 +15,17 @@ from .util import REPO, UserError, first_line, passwordless_sudo, tool_env
 
 
 def state_dir() -> Path:
+    """Where the logs go. A trial with SB_CONFIG_DIR keeps them with its answers."""
+    trial = os.environ.get("SB_CONFIG_DIR")
+    if trial:
+        return Path(trial)
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
     return Path(base) / "system-bootstrapper"
 
 
-def log_path() -> Path:
-    return state_dir() / "ansible.log"
+def log_path(dry: bool) -> Path:
+    """A dry run has its own log, so it never replaces the record of what an apply did."""
+    return state_dir() / ("plan.log" if dry else "apply.log")
 
 
 def run_playbook(
@@ -62,7 +67,7 @@ def run_playbook(
         if verbosity:
             command.append("-" + "v" * verbosity)
 
-        log = log_path()
+        log = log_path(check)
         log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
         env.update(

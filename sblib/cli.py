@@ -319,7 +319,7 @@ def cmd_run(args, dry: bool) -> int:
         # For example a mistyped sudo password: no module was reached.
         print()
         ui.line("fail", "Ansible stopped before the first module, so nothing was changed.",
-                f"full log: {log_path()}")
+                f"full log: {log_path(dry)}")
         return 2
 
     # One module failing must not hold back the others' sign-ins and notes. A module
@@ -348,7 +348,7 @@ def cmd_run(args, dry: bool) -> int:
             "The dry run hit failures; nothing was changed." if dry
             else "Ansible reported failures; the rest was still applied."
         )
-        ui.line("fail", outcome, f"full log: {log_path()}")
+        ui.line("fail", outcome, f"full log: {log_path(dry)}")
         return 2
     if dry:
         ui.line("ok", "Dry run finished. Nothing was changed.")

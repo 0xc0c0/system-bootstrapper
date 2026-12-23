@@ -65,6 +65,8 @@ tests/scratch-run.sh        # dry run, apply, apply again, and a failing module,
 
 When trying `sb` out, set `SB_CONFIG_DIR` to a scratch directory. Otherwise the run
 saves an answers file for the real machine, and the owner's next run skips its questions.
+The run's log goes there too; without it, an apply writes `apply.log` and a dry run
+`plan.log` in `~/.local/state/system-bootstrapper/`.
 
 Real root tasks (packages, services, GRUB, libvirt) can only be exercised by the
 owner running `./sb` with their sudo password. Say so plainly when a change touches

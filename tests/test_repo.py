@@ -20,6 +20,7 @@ from sblib.answers import Answers  # noqa: E402
 from sblib.cli import host_overrides, resolve_questions  # noqa: E402
 from sblib.modules import Question, discover, resolve  # noqa: E402
 from sblib.prompts import Prompter  # noqa: E402
+from sblib.runner import log_path  # noqa: E402
 from sblib.util import UserError, matches, passwordless_sudo, render, sudo_ready  # noqa: E402
 
 # Modules that only make sense against the real system.
@@ -317,6 +318,14 @@ class Helpers(unittest.TestCase):
             path.write_text("modules: [base, git]\n")
             with self.assertRaises(UserError):
                 Answers.load(path)
+
+    def test_a_dry_run_and_a_trial_leave_the_last_apply_log_alone(self):
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": "/state"}):
+            os.environ.pop("SB_CONFIG_DIR", None)
+            self.assertEqual(log_path(dry=False), Path("/state/system-bootstrapper/apply.log"))
+            self.assertEqual(log_path(dry=True), Path("/state/system-bootstrapper/plan.log"))
+            with mock.patch.dict(os.environ, {"SB_CONFIG_DIR": "/trial"}):
+                self.assertEqual(log_path(dry=False), Path("/trial/apply.log"))
 
     def test_missing_required_answer_stops_a_quiet_run(self):
         modules = resolve(discover(REPO), ["git"])
