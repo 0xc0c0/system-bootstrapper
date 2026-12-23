@@ -78,10 +78,25 @@ def first_line(text: str, limit: int = 72) -> str:
     return ""
 
 
-def passwordless_sudo() -> bool:
+def _sudo_works(*options: str) -> bool:
     try:
         return subprocess.run(
-            ["sudo", "-n", "true"], capture_output=True, stdin=subprocess.DEVNULL
+            ["sudo", *options, "-n", "true"], capture_output=True, stdin=subprocess.DEVNULL
         ).returncode == 0
     except FileNotFoundError:
         return False
+
+
+def sudo_ready() -> bool:
+    """sudo works right now in this terminal, perhaps because it still remembers a password."""
+    return _sudo_works()
+
+
+def passwordless_sudo() -> bool:
+    """sudo never asks this user for a password.
+
+    A password that sudo remembers does not count: it is remembered for one terminal,
+    and Ansible runs sudo outside of any terminal. `-k` leaves it out of the answer
+    and does not make sudo forget it.
+    """
+    return _sudo_works("-k")

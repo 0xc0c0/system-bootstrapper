@@ -3,11 +3,13 @@
 They need only Python and PyYAML, so they work before Ansible is installed.
 """
 
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -18,7 +20,7 @@ from sblib.answers import Answers  # noqa: E402
 from sblib.cli import host_overrides, resolve_questions  # noqa: E402
 from sblib.modules import discover, resolve  # noqa: E402
 from sblib.prompts import Prompter  # noqa: E402
-from sblib.util import UserError, matches, render  # noqa: E402
+from sblib.util import UserError, matches, passwordless_sudo, render, sudo_ready  # noqa: E402
 
 # Modules that only make sense against the real system.
 LIVE_ONLY = {
@@ -223,6 +225,21 @@ class Helpers(unittest.TestCase):
         self.assertEqual(render("vm {{ name }} {{on}} {{ n }}", values), "vm win 11 true 3")
         self.assertEqual(render("test -n {{ name|q }}", values), "test -n 'win 11'")
         self.assertEqual(render("x{{ missing }}y {{ missing|q }}", values), "xy ''")
+
+    def test_a_remembered_sudo_password_is_not_passwordless_sudo(self):
+        """sudo remembers a password per terminal, and Ansible's sudo has no terminal."""
+        def answers(script):
+            with tempfile.TemporaryDirectory() as folder:
+                stand_in = Path(folder) / "sudo"
+                stand_in.write_text("#!/bin/sh\n" + script)
+                stand_in.chmod(0o755)
+                with mock.patch.dict(os.environ, PATH=f"{folder}:{os.environ['PATH']}"):
+                    return sudo_ready(), passwordless_sudo()
+
+        remembered = 'for a in "$@"; do [ "$a" = -k ] && exit 1; done; exit 0\n'
+        self.assertEqual(answers(remembered), (True, False))
+        self.assertEqual(answers("exit 0\n"), (True, True))     # NOPASSWD in sudoers
+        self.assertEqual(answers("exit 1\n"), (False, False))
 
     def test_matches(self):
         values = {"mode": "blank", "block": True}

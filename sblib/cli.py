@@ -20,7 +20,7 @@ from .modules import Module, discover, resolve
 from .prompts import Prompter
 from .runner import log_path, print_summary, run_playbook, summarize
 from .steps import run_steps
-from .util import REPO, UserError, matches, passwordless_sudo, render
+from .util import REPO, UserError, matches, passwordless_sudo, render, sudo_ready
 
 COMMANDS = ("apply", "plan", "check", "list", "config", "new-module", "update")
 
@@ -322,7 +322,7 @@ def cmd_run(args, dry: bool) -> int:
         step_failures = run_steps(applied, values, prompter)
 
     ui.section("Checks")
-    counts = run_checks(selected, values, use_sudo=passwordless_sudo())
+    counts = run_checks(selected, values, use_sudo=sudo_ready())
     print_totals(counts)
 
     notes = [render(m.message, values).strip() for m in applied if m.message]
@@ -359,7 +359,7 @@ def cmd_check(args) -> int:
     if not answers.existed:
         ui.line("info", "No saved answers yet, so defaults are assumed. Run `sb` to configure this machine.")
     values = resolve_questions(selected, answers, Prompter(False), False, strict=False)
-    use_sudo = passwordless_sudo()
+    use_sudo = sudo_ready()
     if args.sudo and not use_sudo:
         use_sudo = subprocess.call(["sudo", "-v"]) == 0
     ui.section("Checks")
