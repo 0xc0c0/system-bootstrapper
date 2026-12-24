@@ -1,0 +1,44 @@
+---
+- name: Install Thunderbird
+  ansible.builtin.apt:
+    name: "{{ thunderbird_packages }}"
+    state: present
+  become: true
+  when: sb_live
+
+# ~/.config/mimeapps.list says which program opens a kind of link or file. Programs
+# started from i3 and from Plasma both look there.
+- name: Create the directory that holds the default applications
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config"
+    state: directory
+  register: thunderbird_config_dir
+
+- name: Open mail links and saved messages in Thunderbird
+  community.general.ini_file:
+    path: "{{ sb_home }}/.config/mimeapps.list"
+    section: Default Applications
+    option: "{{ item }}"
+    value: "{{ thunderbird_desktop_file }}"
+    no_extra_spaces: true
+    create: true
+  loop: "{{ thunderbird_mail_types }}"
+  when:
+    - thunderbird_default_mail | bool
+    - not (ansible_check_mode and thunderbird_config_dir is changed)
+
+# A no after a yes. Only an entry that names Thunderbird is taken out: one that names
+# another program was not put there by this module.
+- name: Stop opening mail links and saved messages in Thunderbird
+  community.general.ini_file:
+    path: "{{ sb_home }}/.config/mimeapps.list"
+    section: Default Applications
+    option: "{{ item }}"
+    value: "{{ thunderbird_desktop_file }}"
+    state: absent
+    exclusive: false
+    no_extra_spaces: true
+  loop: "{{ thunderbird_mail_types }}"
+  when:
+    - not (thunderbird_default_mail | bool)
+    - not (ansible_check_mode and thunderbird_config_dir is changed)

@@ -1,0 +1,15 @@
+---
+thunderbird_default_mail: true   # mail links and saved messages open in Thunderbird
+
+thunderbird_packages:
+  - thunderbird
+
+# What "mail links and saved messages" are: mailto links, links to one message, and
+# message files such as message.eml.
+thunderbird_mail_types:
+  - x-scheme-handler/mailto
+  - x-scheme-handler/mid
+  - message/rfc822
+
+# The name under which Debian's package registers Thunderbird with the desktop.
+thunderbird_desktop_file: thunderbird.desktop

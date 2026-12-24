@@ -85,6 +85,7 @@ the machine looks like it needs them.
 | `git` | core | git identity, `gh` and `glab` installed and signed in |
 | `claude` | core | Claude Code, `cmm`, and cmm's maintenance timer |
 | `firefox` | optional | Firefox ESR policy that installs Bitwarden |
+| `thunderbird` | optional | Thunderbird, and mail links and saved messages that open in it |
 | `nvidia` | optional | Proprietary NVIDIA driver, `nvidia-drm.modeset=1` |
 | `kernel_params` | optional | Extra kernel parameters through GRUB (suggests `processor.max_cstate=1` on AMD Zen) |
 | `hardware_health` | optional | rasdaemon, smartmontools, lm-sensors, nvme-cli, memtest86+ |
@@ -121,6 +122,13 @@ addresses, which many do even on a machine without IPv6. That question is what h
 some networks: the answer gets lost, and every newly started program waits 5 seconds for
 it. Try `RES_OPTIONS=no-aaaa getent ahosts github.com` against the same command without
 it to see whether yours is one of them.
+
+**thunderbird.** Only the program is set up. Mail accounts are added in Thunderbird
+itself and stay in its own profile. Signed and encrypted mail (S/MIME) is built in: a
+signed message needs nothing, and a key that comes as a `.p12` file is imported under
+Account Settings, End-To-End Encryption. A key on a smart card needs OpenSC as well,
+which this module does not set up. A no to its question takes Thunderbird out of
+`~/.config/mimeapps.list` again and leaves entries for other programs alone.
 
 **power.** Suspend and hibernate are blocked at the systemd level, so no desktop can
 trigger them. The idle policy is one of `blank-lock`, `blank` or `always-on`. In i3 it

@@ -1,0 +1,24 @@
+title: Thunderbird mail
+description: Thunderbird, and mail links and saved messages that open in it.
+kind: optional
+order: 95
+detect:
+  command: command -v thunderbird
+  reason: Thunderbird is installed
+questions:
+  - var: thunderbird_default_mail
+    prompt: Open mail links and saved messages in Thunderbird?
+    type: bool
+    default: true
+    help: "Makes Thunderbird the default for mailto links and message files, for i3 and Plasma alike. A later no takes that back."
+checks:
+  - name: Thunderbird is installed
+    command: command -v thunderbird
+    hint: "Run: sb apply -m thunderbird"
+  - name: Mail links open in Thunderbird
+    command: test "$(xdg-mime query default x-scheme-handler/mailto)" = thunderbird.desktop
+    when: {thunderbird_default_mail: true}
+    hint: "Run: sb apply -m thunderbird"
+message: |
+  Thunderbird: mail accounts are added in Thunderbird itself and stay in its own
+  profile, which sb does not touch.

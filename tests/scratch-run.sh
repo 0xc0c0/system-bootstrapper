@@ -18,6 +18,8 @@
 #   8. Where i3 is installed: an i3 key for the Windows VM that the user's config binds
 #      already, here in a file it includes, must not be set up, on a second run either.
 #      A free one must, and answering with no key must take it away again.
+#   9. Answering no to "Open mail links in Thunderbird" after a yes must take Thunderbird
+#      out of the default applications, once, and leave every other entry alone.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
 # cloned). Uses no sudo and touches nothing outside the scratch directory: package
@@ -61,6 +63,8 @@ json.dump({**common, "sb_modules": ["network"], "network_disable_ipv6": False},
           open(f"{work}/vars-ipv6-on.json", "w"))
 json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
           open(f"{work}/vars-keep-going.json", "w"))
+json.dump({**common, "sb_modules": ["thunderbird"], "thunderbird_default_mail": False},
+          open(f"{work}/vars-mail-off.json", "w"))
 json.dump({**common, "sb_modules": ["windows_vm"], "windows_vm_iso": f"{work}/windows.iso",
            "windows_vm_password": "scratch & <test>"}, open(f"{work}/vars-vm-key.json", "w"))
 # Stage 6 runs the module as on a real system (no sb_root), so every path it uses is
@@ -121,6 +125,7 @@ echo "== 2. apply to $work"
 play 1 vars.json
 echo "== 3. apply again: must change nothing"
 play 2 vars.json
+cp "$home/.config/mimeapps.list" "$work/mimeapps-applied"
 
 echo "== 4. a failing module: later modules and handlers must still run"
 set +e
@@ -239,6 +244,13 @@ if command -v i3 >/dev/null && [ -f "$home/.config/i3/config" ]; then
 else
   echo "== 8. skipped: i3 is not installed"
 fi
+
+echo "== 9. Mail links no longer open in Thunderbird"
+# Two entries of other programs: one for a kind of file that Thunderbird had, one beside.
+sed -i 's|^message/rfc822=.*|message/rfc822=another-mail-program.desktop|' "$home/.config/mimeapps.list"
+echo 'x-scheme-handler/https=a-browser.desktop' >> "$home/.config/mimeapps.list"
+play mail-off-1 vars-mail-off.json
+play mail-off-2 vars-mail-off.json
 
 python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" "$vm_noboot_rc" "$vm_badname_rc" "$key_stage" <<'PY'
 import json, os, stat, subprocess, sys
@@ -495,8 +507,6 @@ again = [row["task"] for row in load("ipv6-on-2") if row["status"] == "changed"]
 if again:
     problems.append(f"IPV6   a second run changed things again: {again}")
 
-for problem in problems:
-    print(problem)
 # Stage 8: the key for i3.
 if key_stage == "run":
     for name in ("key-taken-1", "key-taken-2", "key-free", "key-none"):
@@ -519,6 +529,31 @@ if key_stage == "run":
     if not os.path.exists(f"{work}/key-file-bound"):
         problems.append("I3 KEY   the key file does not bind the launcher")
 
+# Stage 9, and what stage 2 did before it: Thunderbird as the program for mail.
+def entries(path):
+    with open(path) as handle:
+        return [line.strip() for line in handle if "=" in line]
+
+applied = entries(f"{work}/mimeapps-applied")
+wanted = [f"{kind}=thunderbird.desktop" for kind in ("x-scheme-handler/mailto", "x-scheme-handler/mid", "message/rfc822")]
+if [entry for entry in wanted if entry not in applied]:
+    problems.append(f"MAIL   Thunderbird was not made the program for mail: {applied}")
+for name in ("mail-off-1", "mail-off-2"):
+    for row in load(name):
+        if row["status"] == "failed":
+            problems.append(f"MAIL   {name}: {row['task']}: {row['msg']}")
+left = entries(f"{home}/.config/mimeapps.list")
+if any("thunderbird" in entry for entry in left):
+    problems.append(f"MAIL   after a no, Thunderbird is still a default application: {left}")
+for other in ("message/rfc822=another-mail-program.desktop", "x-scheme-handler/https=a-browser.desktop"):
+    if other not in left:
+        problems.append(f"MAIL   after a no, an entry of another program is gone: {other}")
+again = [row["task"] for row in load("mail-off-2") if row["status"] == "changed"]
+if again:
+    problems.append(f"MAIL   a second run changed things again: {again}")
+
+for problem in problems:
+    print(problem)
 if problems:
     sys.exit(1)
 print("keep-going: the failure was reported, later modules and all handlers ran")
@@ -531,5 +566,6 @@ if build_stage == "run":
 print("ipv6: turned off in both places, and turned back on without a trace")
 if key_stage == "run":
     print("i3 key: a key that is taken is not set up and the run says so; a free key is, and no key takes it away")
+print("mail: Thunderbird became the program for mail, and a no took only that back")
 print("All stages passed. Scratch tree left in", work)
 PY
