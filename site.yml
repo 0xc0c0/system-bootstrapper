@@ -17,6 +17,13 @@
     sb_failed_modules: []
     # sb sets this to false when no chosen module needs root.
     sb_needs_root: true
+    # For handlers: makes every i3 of this user read its config again. i3 is found by
+    # its socket and not by this run's environment, which names no desktop when the
+    # run comes in over SSH. Without a running i3 nothing happens.
+    sb_i3_reload: |
+      for socket in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/i3/ipc-socket.*; do
+        if [ -S "$socket" ]; then i3-msg -s "$socket" reload; fi
+      done
   tasks:
     - name: Refuse to run as root
       ansible.builtin.assert:

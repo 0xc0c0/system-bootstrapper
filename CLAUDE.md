@@ -29,6 +29,9 @@ the user-facing description; this file is what to know before changing the code.
   when the module failed, so a changed file is never left without its follow-up.
 - To tell the user something from a role, use `ansible.builtin.debug`. `sb` lists
   those messages as notes under the results, where they are not lost in the stream.
+- A handler that makes i3 read its config again runs `{{ sb_i3_reload }}` (defined in
+  `site.yml`). It finds i3 by its socket, so it also works when the run comes in over
+  SSH, where the environment names no desktop and `DISPLAY` is not the desktop's.
 
 ## Conventions the tests enforce
 

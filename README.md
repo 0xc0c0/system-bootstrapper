@@ -49,6 +49,9 @@ printed as a pass/fail report at the end of every run and on demand.
 A module that fails does not stop the others: the rest still run, its own handlers
 still run for what it had already changed, and the summary names what failed.
 
+`sb` can be run over SSH. What it changes for i3 reaches the i3 that is running on the
+machine all the same: i3 is found by its socket and told to read its config again.
+
 ## Commands
 
 | Command | What it does |

@@ -35,6 +35,7 @@ work="${1:-$(mktemp -d -t sb-scratch.XXXXXX)}"
 root="$work/root"
 home="$work/home"
 mkdir -p "$root/etc/default" "$root/etc/apt/sources.list.d" "$root/etc/apt/apt.conf.d" "$root/etc/systemd" "$home"
+mkdir -m 700 "$work/run"
 
 # Start from this machine's real files where the modules edit in place.
 cp /etc/default/grub "$root/etc/default/grub"
@@ -95,15 +96,15 @@ json.dump({**vm_build, "windows_vm_install": "attended"}, open(f"{work}/vars-vm-
 PY
 
 # Every per-user location is pointed into the scratch home, so nothing that honours
-# XDG_* or GNUPGHOME can reach the real one. No desktop is named, so no handler talks
-# to the session this is started from.
+# XDG_* or GNUPGHOME can reach the real one. The runtime directory is a scratch one
+# and no desktop is named, so no handler finds the session this is started from.
 #   play <report-name> <vars-file> [ansible-playbook options...]
 play() {
   local name="$1" vars="$2"
   shift 2
   HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
     XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" GNUPGHOME="$home/.gnupg" \
-    XDG_CURRENT_DESKTOP= \
+    XDG_CURRENT_DESKTOP= XDG_RUNTIME_DIR="$work/run" \
     ANSIBLE_CONFIG="$repo/ansible.cfg" ANSIBLE_CALLBACKS_ENABLED=sb_report \
     ANSIBLE_ROLES_PATH="$repo/roles:$repo/tests/roles" \
     ANSIBLE_LOCAL_TEMP="$work/ansible-tmp" ANSIBLE_REMOTE_TEMP="$work/ansible-tmp" \

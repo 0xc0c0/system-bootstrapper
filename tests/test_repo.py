@@ -5,6 +5,8 @@ They need only Python and PyYAML, so they work before Ansible is installed.
 
 import os
 import re
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -182,6 +184,56 @@ class RoleConventions(unittest.TestCase):
                 if isinstance(value, str) and value.startswith("/"):
                     with self.subTest(path=str(path), task=task["name"]):
                         self.fail(f"{key}: {value} should start with '{{{{ sb_root }}}}' or be guarded by sb_live")
+
+
+class SessionReload(unittest.TestCase):
+    """How a handler reaches the i3 of the desktop session, also from an SSH login."""
+
+    def setUp(self):
+        self.snippet = yaml.safe_load((REPO / "site.yml").read_text())[0]["vars"]["sb_i3_reload"]
+
+    def reload(self, runtime_dir):
+        """Run the snippet with a stand-in i3-msg; return its exit status and the calls made."""
+        with tempfile.TemporaryDirectory() as scratch:
+            stand_in = Path(scratch) / "i3-msg"
+            stand_in.write_text(f'#!/bin/sh\necho "$*" >> "{scratch}/calls"\n')
+            stand_in.chmod(0o755)
+            env = {"PATH": f"{scratch}:/usr/bin:/bin", "XDG_RUNTIME_DIR": str(runtime_dir)}
+            done = subprocess.run(["sh", "-c", self.snippet], env=env, capture_output=True, text=True, check=False)
+            calls = Path(scratch, "calls")
+            return done.returncode, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_every_i3_of_the_user_is_reloaded_through_its_socket(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            folder = Path(runtime) / "i3"
+            folder.mkdir()
+            listeners = []
+            for name in ("ipc-socket.1726", "ipc-socket.99"):
+                listener = socket.socket(socket.AF_UNIX)
+                listener.bind(str(folder / name))
+                listeners.append(listener)
+            (folder / "ipc-socket.7").write_text("what a crashed i3 left behind, were it a file")
+            (folder / "errorlog.1726").write_text("")
+            code, calls = self.reload(runtime)
+            for listener in listeners:
+                listener.close()
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(calls), [f"-s {folder}/ipc-socket.1726 reload", f"-s {folder}/ipc-socket.99 reload"])
+
+    def test_without_a_running_i3_nothing_is_called(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            self.assertEqual(self.reload(runtime), (0, []))
+            (Path(runtime) / "i3").mkdir()
+            self.assertEqual(self.reload(runtime), (0, []))
+
+    def test_no_role_looks_for_i3_in_its_own_environment(self):
+        # A run over SSH has no DISPLAY of the desktop and names no desktop.
+        for path in sorted(REPO.glob("roles/*/tasks/*.yml")) + sorted(REPO.glob("roles/*/handlers/*.yml")):
+            text = path.read_text()
+            self.assertNotRegex(text, r"i3-msg\s+reload", f"{path.relative_to(REPO)}: use sb_i3_reload")
+            for line in text.splitlines():
+                if "XDG_CURRENT_DESKTOP" in line and "ansible_facts" in line:
+                    self.assertNotIn("'i3'", line, f"{path.relative_to(REPO)}: use sb_i3_reload")
 
 
 class EditRules(unittest.TestCase):

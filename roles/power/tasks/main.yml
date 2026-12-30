@@ -84,7 +84,7 @@
     dest: "{{ sb_home }}/.local/bin/sb-i3-power"
     mode: "0755"
   when: not (ansible_check_mode and power_bin_dir is changed)
-  notify: Apply the idle policy to this X session
+  notify: Apply the idle policy to the running i3 session
 
 - name: Create the i3 config.d directory
   ansible.builtin.file:

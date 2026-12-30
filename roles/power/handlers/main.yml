@@ -5,13 +5,13 @@
   changed_when: false
   when: sb_live
 
-- name: Apply the idle policy to this X session
-  ansible.builtin.command: "{{ sb_home }}/.local/bin/sb-i3-power"
+# i3 runs the idle-policy script whenever it reads its config, and it does so inside
+# its own X session, which is not the one of a run that comes in over SSH.
+- name: Apply the idle policy to the running i3 session
+  ansible.builtin.shell: "{{ sb_i3_reload }}"
   changed_when: false
   failed_when: false
-  when:
-    - sb_live
-    - ansible_facts['env']['XDG_CURRENT_DESKTOP'] | default('') == 'i3'
+  when: sb_live
 
 # Only does something inside a running Plasma session; harmless elsewhere.
 - name: Reload Plasma power settings
