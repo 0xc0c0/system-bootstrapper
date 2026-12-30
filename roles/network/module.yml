@@ -15,7 +15,12 @@ checks:
     when: {network_disable_ipv6: true}
     warn: true
     hint: Reboot to pick up the new kernel command line.
-  - name: Name lookups do not ask for IPv6 addresses
-    command: grep -qE '^options[[:space:]](.*[[:space:]])?no-aaaa([[:space:]]|$)' /etc/resolv.conf
+  # systemd-resolved (openvpn module) owns /etc/resolv.conf and has no such option. It
+  # needs none: it sends each question from a socket of its own, and no answer gets lost.
+  - name: Name lookups do not wait for IPv6 addresses
+    command: >-
+      grep -qE '^options[[:space:]](.*[[:space:]])?no-aaaa([[:space:]]|$)' /etc/resolv.conf
+      || { test "$(readlink -f /etc/resolv.conf)" = /run/systemd/resolve/stub-resolv.conf
+      && systemctl is-active systemd-resolved.service; }
     when: {network_disable_ipv6: true}
     hint: "Run: sb apply -m network. If that does not help, NetworkManager does not write /etc/resolv.conf here; add the line `options no-aaaa` to it."
