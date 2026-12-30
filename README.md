@@ -202,10 +202,19 @@ unattended install uses a generic installation key to select the edition, which 
 not activate Windows, and creates a local account: a name of up to 20 characters, not
 an e-mail address. A Microsoft, work or school account can be added in Windows later.
 If Setup cannot see the disk, set `windows_vm_disk_bus: sata` in your answers file,
-switch the VM off, and apply again. When Windows is running, eject the three CD
-images. A VM started by hand before Windows is installed needs a key pressed in its
-window at "Press any key to boot from CD or DVD", within five seconds; `sb` does that
-itself.
+switch the VM off, and apply again. A VM started by hand before Windows is installed
+needs a key pressed in its window at "Press any key to boot from CD or DVD", within
+five seconds; `sb` does that itself.
+
+When Windows is running, eject the install discs. Do it on the host, because Windows
+answers with an error when it is asked to eject them in a Remote Desktop session:
+
+```sh
+vm=NAME
+for drive in $(virsh -c qemu:///system domblklist --details "$vm" | awk '$2 == "cdrom" && $4 != "-" {print $3}'); do
+  virsh -c qemu:///system change-media "$vm" "$drive" --eject --live --config
+done
+```
 
 `sb-winvm` opens the VM. It starts it when it is off, waits for Windows, and opens it
 over Remote Desktop (FreeRDP 3) in a window that tiles like any other: Windows follows
