@@ -1,0 +1,9 @@
+// Managed by system-bootstrapper (entra_rdp module).
+// A default for every Firefox profile on this machine; about:config can still change it.
+//
+// The last step of an Entra sign-in for Remote Desktop is a link of the kind ms-appx-web.
+// Without these two, Firefox asks each time whether FreeRDP may open it. Any page can make
+// such a link; FreeRDP's handler only takes one that carries the secret of a sign-in it
+// is waiting for.
+pref("network.protocol-handler.external.ms-appx-web", true);
+pref("network.protocol-handler.warn-external.ms-appx-web", false);

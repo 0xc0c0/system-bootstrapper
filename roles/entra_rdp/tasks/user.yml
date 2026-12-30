@@ -1,0 +1,82 @@
+---
+# The half that is yours: rdp-entra, and where the browser takes the answer of a sign-in.
+
+- name: Create the directories rdp-entra lives in
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+  loop:
+    - "{{ sb_home }}/.local/bin"
+    - "{{ sb_home }}/.local/lib/freerdp-aad"
+    - "{{ sb_home }}/.local/share/applications"
+  register: entra_rdp_dirs
+
+- name: Install rdp-entra
+  ansible.builtin.copy:
+    src: rdp-entra
+    dest: "{{ sb_home }}/.local/bin/rdp-entra"
+    mode: "0755"
+  when: not (ansible_check_mode and entra_rdp_dirs is changed)
+
+- name: Install FreeRDP's helper for signing in through the browser
+  ansible.builtin.get_url:
+    url: "{{ entra_rdp_helper_url }}/{{ item.source }}"
+    dest: "{{ sb_home }}/.local/lib/freerdp-aad/{{ item.name }}"
+    checksum: "sha256:{{ item.sha256 }}"
+    mode: "0755"
+  loop: "{{ entra_rdp_helper_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not (ansible_check_mode and entra_rdp_dirs is changed)
+
+# --- The browser's way back ---------------------------------------------------------------
+# The helper would write this file and this default itself when it first runs, and it writes
+# them again when they differ, so the file has to be exactly what the helper makes of it.
+
+- name: Tell the desktop what opens the last step of a sign-in
+  ansible.builtin.template:
+    src: freerdp-aad-handler.desktop.j2
+    dest: "{{ sb_home }}/.local/share/applications/freerdp-aad-handler.desktop"
+    mode: "0644"
+  when: not (ansible_check_mode and entra_rdp_dirs is changed)
+
+- name: Create the directory for rdp-entra's settings
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.config/rdp-entra"
+    state: directory
+    mode: "0700"
+  register: entra_rdp_config_dir
+
+- name: Make it the default for that kind of link
+  community.general.ini_file:
+    path: "{{ sb_home }}/.config/mimeapps.list"
+    section: Default Applications
+    option: x-scheme-handler/ms-appx-web
+    value: freerdp-aad-handler.desktop
+    no_extra_spaces: true
+    create: true
+  when: not (ansible_check_mode and entra_rdp_config_dir is changed)
+
+# --- The computers ------------------------------------------------------------------------
+
+- name: Tell rdp-entra about your computers
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ sb_home }}/.config/rdp-entra/config.json"
+    mode: "0600"
+  when: not (ansible_check_mode and entra_rdp_config_dir is changed)
+
+- name: Add the computer to the application menu
+  ansible.builtin.template:
+    src: rdp-entra.desktop.j2
+    dest: "{{ sb_home }}/.local/share/applications/rdp-entra.desktop"
+    mode: "0644"
+  when:
+    - entra_rdp_host | length > 0
+    - not (ansible_check_mode and entra_rdp_dirs is changed)
+
+- name: Take the menu entry away when no computer is saved
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.local/share/applications/rdp-entra.desktop"
+    state: absent
+  when: entra_rdp_host | length == 0

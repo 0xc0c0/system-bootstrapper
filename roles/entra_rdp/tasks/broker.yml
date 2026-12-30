@@ -1,0 +1,56 @@
+---
+# Microsoft's identity broker keeps a sign-in that is bound to this machine. FreeRDP asks it
+# first and goes to the browser when it knows no account. It has two halves, and D-Bus starts
+# both when they are asked: one for the system, one in your session.
+
+- name: Create apt's directory for keys
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/apt/keyrings"
+    state: directory
+    mode: "0755"
+  become: true
+  register: entra_rdp_keyrings
+
+- name: Fetch the key Microsoft signs its packages with
+  ansible.builtin.get_url:
+    url: "{{ entra_rdp_broker_key }}"
+    dest: "{{ sb_root }}/etc/apt/keyrings/sb-microsoft.asc"
+    checksum: "sha256:{{ entra_rdp_broker_key_sha256 }}"
+    mode: "0644"
+  become: true
+  when: not (ansible_check_mode and entra_rdp_keyrings is changed)
+
+# First the rule, then the source: at no moment may apt take anything else from there.
+- name: Take nothing but the broker from Microsoft
+  ansible.builtin.template:
+    src: broker-preferences.j2
+    dest: "{{ sb_root }}/etc/apt/preferences.d/sb-microsoft"
+    mode: "0644"
+  become: true
+
+- name: Add Microsoft's packages to apt's sources
+  ansible.builtin.template:
+    src: broker.sources.j2
+    dest: "{{ sb_root }}/etc/apt/sources.list.d/sb-microsoft.sources"
+    mode: "0644"
+  become: true
+  register: entra_rdp_broker_source
+
+- name: See whether apt knows the broker
+  ansible.builtin.command: apt-cache madison microsoft-identity-broker
+  register: entra_rdp_broker_madison
+  changed_when: false
+  check_mode: false
+  when: sb_live
+
+# Without the recommended packages: the broker's list names Microsoft's browser.
+- name: Install the broker
+  ansible.builtin.apt:
+    name: microsoft-identity-broker
+    state: present
+    install_recommends: false
+    update_cache: "{{ entra_rdp_broker_madison.stdout | length == 0 }}"
+  become: true
+  when:
+    - sb_live
+    - not (ansible_check_mode and entra_rdp_broker_madison.stdout | length == 0)

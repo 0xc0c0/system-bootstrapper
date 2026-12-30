@@ -1,0 +1,10 @@
+---
+# Remote Desktop to Windows computers that are joined to Microsoft Entra ID. FreeRDP asks
+# for the sign-in, the browser shows Microsoft's page, and the page's last step, a link of
+# the kind ms-appx-web, brings the answer back to FreeRDP.
+
+- name: Set up what needs root
+  ansible.builtin.import_tasks: system.yml
+
+- name: Set up what belongs to you
+  ansible.builtin.import_tasks: user.yml

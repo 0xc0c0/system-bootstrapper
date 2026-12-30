@@ -1,0 +1,97 @@
+---
+# The half that needs root: packages, and what Firefox does for every user.
+
+# --- FreeRDP from Debian's backports ----------------------------------------------------
+
+- name: See whether another file has Debian's backports already
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -rlsE
+      - --include=*.list
+      - --include=*.sources
+      - --exclude=sb-backports.sources
+      - '^[^#]*[[:space:]]trixie-backports([[:space:]]|$)'
+      - "{{ sb_root }}/etc/apt"
+  register: entra_rdp_backports_elsewhere
+  changed_when: false
+  failed_when: entra_rdp_backports_elsewhere.rc > 1
+  check_mode: false
+
+- name: Add Debian's backports to apt's sources
+  ansible.builtin.template:
+    src: backports.sources.j2
+    dest: "{{ sb_root }}/etc/apt/sources.list.d/sb-backports.sources"
+    mode: "0644"
+  become: true
+  when: entra_rdp_backports_elsewhere.rc != 0
+
+- name: Leave Debian's backports to the file that had them first
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/apt/sources.list.d/sb-backports.sources"
+    state: absent
+  become: true
+  when: entra_rdp_backports_elsewhere.rc == 0
+
+# Without this, apt would stay with the FreeRDP of Debian 13. It is the only thing taken from
+# there: whatever else has a newer version in backports is left as it is.
+- name: Prefer the FreeRDP in backports
+  ansible.builtin.template:
+    src: preferences.j2
+    dest: "{{ sb_root }}/etc/apt/preferences.d/sb-freerdp"
+    mode: "0644"
+  become: true
+  register: entra_rdp_pin
+
+- name: See whether apt knows what backports has
+  ansible.builtin.command: apt-cache madison {{ entra_rdp_freerdp | join(' ') }}
+  register: entra_rdp_madison
+  changed_when: false
+  check_mode: false
+  when: sb_live
+
+- name: Install FreeRDP
+  ansible.builtin.apt:
+    name: "{{ entra_rdp_freerdp }}"
+    state: latest
+    update_cache: "{{ 'trixie-backports' not in entra_rdp_madison.stdout }}"
+  become: true
+  when: sb_live
+
+- name: Install what rdp-entra and FreeRDP use
+  ansible.builtin.apt:
+    name: "{{ entra_rdp_tools }}"
+    state: present
+  become: true
+  when: sb_live
+
+- name: Build a newer FreeRDP
+  ansible.builtin.include_tasks: build.yml
+  when:
+    - sb_live
+    - entra_rdp_build | bool
+
+# --- Firefox ------------------------------------------------------------------------------
+# Debian's Firefox reads every .js file in this directory. It has a file of its own here, so
+# the policy file belongs to the firefox module alone.
+
+- name: Create Firefox's directory for system-wide preferences
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/firefox-esr"
+    state: directory
+    mode: "0755"
+  become: true
+  register: entra_rdp_firefox_dir
+
+- name: Have Firefox hand sign-ins to FreeRDP without a question
+  ansible.builtin.template:
+    src: firefox.js.j2
+    dest: "{{ sb_root }}/etc/firefox-esr/sb-entra-rdp.js"
+    mode: "0644"
+  become: true
+  when: not (ansible_check_mode and entra_rdp_firefox_dir is changed)
+
+# --- Microsoft's identity broker ------------------------------------------------------------
+
+- name: Install Microsoft's identity broker, or take it away again
+  ansible.builtin.include_tasks: "{{ 'broker.yml' if entra_rdp_broker | bool else 'no_broker.yml' }}"

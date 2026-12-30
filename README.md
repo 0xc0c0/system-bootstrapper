@@ -96,6 +96,7 @@ the machine looks like it needs them.
 | `logitech` | optional | Solaar and/or OpenLogi |
 | `virtualization` | optional | QEMU/KVM, libvirt, virt-manager, OVMF, swtpm |
 | `windows_vm` | optional | A Windows 11 VM with Secure Boot and TPM 2.0, installed unattended or attended; `sb-winvm` opens it in a window |
+| `entra_rdp` | optional | Remote Desktop to Windows computers joined to Microsoft Entra ID; `rdp-entra` signs in through the browser |
 | `yubikey` | optional | Smart-card tooling and gpg-agent as the SSH agent |
 
 ## Answers
@@ -252,6 +253,94 @@ vars:
   windows_vm_rdp_args: ["/f"]             # any other FreeRDP option; here: full screen
 ```
 
+**entra_rdp.** For Windows computers that are joined to Microsoft Entra ID and want
+Microsoft's web sign-in for Remote Desktop.
+
+```sh
+rdp-entra                                     # the computer you saved
+rdp-entra PC-0815                             # another one, by its device name in Entra
+rdp-entra PC-0815 --address localhost:3390    # when that name does not lead there
+rdp-entra --check PC-0815                     # does it answer, and does it offer that sign-in?
+```
+
+Microsoft's page opens in Firefox. Once you are signed in, Firefox hands the answer to
+FreeRDP and the window opens; nothing is copied and pasted. While Firefox stays signed in,
+the page only flashes by. Each sign-in leaves a tab that you can close. A computer waits
+about two minutes for you; when it takes longer, FreeRDP starts over by itself. Without
+Firefox the page opens in the default browser, which may ask before it hands over.
+
+Entra signs you in to one computer, by its name (on it: Settings, System, About). That is
+why connecting to `localhost` through a tunnel, or to an address, ends in `AADSTS293004`.
+`rdp-entra` keeps the two apart: the name is for Entra, `--address` for the network.
+
+What else it takes care of:
+
+- FreeRDP 3.34 from Debian's backports. The one in Debian 13 (3.15) can only sign in by copy
+  and paste. An apt pin takes FreeRDP from there and nothing else; `sb-winvm` uses it, too.
+- The computer's certificate. It is issued anew every day, and no authority that Debian
+  trusts vouches for it. `rdp-entra` remembers the key inside it instead and refuses a
+  computer that comes with another one (`rdp-entra --forget NAME` after a new install). With
+  the usual `/cert:ignore`, FreeRDP would also stop checking Microsoft's own certificate
+  while it fetches the sign-in. That the key stays is an assumption, not something
+  Microsoft documents. If it does change by itself, set `entra_rdp_check_key: false`.
+- Computers whose TLS handshake OpenSSL refuses
+  ([FreeRDP #14650](https://github.com/FreeRDP/FreeRDP/issues/14650)): it notices and has
+  FreeRDP use a cipher that works.
+
+What it cannot take care of:
+
+- The account needs the right to sign in there. Whoever joined the computer to Entra has
+  it; for others, an administrator runs `net localgroup "Remote Desktop Users" /add
+  "AzureAD\someone@example.org"` on the computer.
+- Windows cannot unlock such a session. Locking it ends it; start `rdp-entra` again.
+- A pointer that vanishes. Windows hides it while you type, until you move it; its mouse
+  settings have a switch for that ("Hide pointer while typing"). Apart from that it stayed
+  visible in tests, also with a Windows 11 VM that has no mouse. FreeRDP has no option for
+  it (there is no `-server-side-cursor`).
+- Text copied before the window opened. FreeRDP does not offer it to Windows, so copy it
+  again. The same goes for `sb-winvm`.
+- An organisation that lets in only registered devices. For that there is Microsoft's
+  identity broker, which `sb` installs if you answer yes. FreeRDP asks it before it opens
+  the browser. It registers this machine with the organisation, and Microsoft makes it for
+  Ubuntu and does not support it on Debian. `sb` cannot enrol an account in it.
+
+Right Ctrl, pressed and released on its own, lets go of the mouse and the keyboard. i3's
+own keys keep working while the window has the focus. Closing the window leaves the
+session on the computer open. More can be set by hand in the answers file, for example:
+
+```yaml
+vars:
+  entra_rdp_more_hosts:                   # besides the one you are asked for
+    - {name: PC-0816, address: "10.0.0.6", user: someone@example.org}
+  entra_rdp_browser: chromium             # any program that opens the page it is given
+  entra_rdp_share: ~/Shared               # Windows sees it as \\tsclient\host
+  entra_rdp_scale: 150                    # percent; the default follows Xft.dpi
+  entra_rdp_grab_keyboard: true           # every key goes to Windows, i3's too; Right Ctrl lets go
+  entra_rdp_args: ["/f"]                  # any other FreeRDP option; here: full screen
+  entra_rdp_build: true                   # builds FreeRDP 3.35.1, see below
+```
+
+The last one is only for computers that answer a sign-in with `0x80090308`; `rdp-entra`
+tells you when yours is one. They want the sign-in to be for their device id, which FreeRDP
+does from 3.35.1 on, and backports has 3.34.1. `sb` then builds Debian's own source of the
+newer version, once, in a few minutes. Only the build tool (sbuild) is installed for it: the
+hundreds of packages that FreeRDP itself needs stay in a small Debian 13 that is deleted
+afterwards. When backports catches up, `apt` replaces the package by itself.
+
+To undo the module, answer no to the broker first and apply. Then switch the module off
+in the answers file, and:
+
+```sh
+rm -r ~/.local/bin/rdp-entra ~/.local/lib/freerdp-aad ~/.config/rdp-entra ~/.local/state/rdp-entra
+rm -f ~/.local/share/applications/{freerdp-aad-handler,rdp-entra}.desktop
+sed -i '/ms-appx-web/d' ~/.config/mimeapps.list
+sudo rm /etc/apt/sources.list.d/sb-backports.sources /etc/apt/preferences.d/sb-freerdp /etc/firefox-esr/sb-entra-rdp.js
+sudo apt update && sudo apt purge freerdp3-x11 'libfreerdp*3-3' 'libwinpr3-3'
+```
+
+The last line also takes FreeRDP away from `sb-winvm`; `sb apply -m windows_vm` brings
+Debian 13's own version back.
+
 ## Adding a module
 
 ```sh
@@ -291,6 +380,7 @@ Conventions the tests enforce:
 python3 -m unittest discover -s tests                   # static checks; Python and PyYAML only
 python3 -m unittest discover -s roles/displays/tests    # sb-displays, against stand-in commands
 python3 -m unittest discover -s roles/windows_vm/tests  # sb-winvm, against stand-in commands
+python3 -m unittest discover -s roles/entra_rdp/tests   # rdp-entra, against stand-in commands
 tests/scratch-run.sh                                    # the real playbook on a scratch root and home
 ./sb plan --no-sudo                                     # dry run against this machine, no password
 ```

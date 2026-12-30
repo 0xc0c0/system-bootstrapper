@@ -1,0 +1,55 @@
+---
+# Private to a machine, so they are asked for and kept in its answers file.
+entra_rdp_host: ""             # the computer's device name in Entra; empty: name it when you connect
+entra_rdp_address: ""          # where it is, when that name does not lead there
+entra_rdp_user: ""             # the work account that signs in
+entra_rdp_broker: false        # Microsoft's identity broker, for sign-ins of registered devices only
+
+# Not asked; change them in ~/.config/system-bootstrapper/host.yml when needed.
+# More computers for rdp-entra: [{name: PC-2, address: "localhost:3390", user: someone@example.org}]
+entra_rdp_more_hosts: []
+entra_rdp_browser: auto         # auto takes Firefox, then the default browser; or a program that is given the page
+entra_rdp_check_key: true       # false accepts a computer although its key is not the one it had before
+entra_rdp_scale: auto           # Windows' display scaling in percent; auto follows Xft.dpi
+entra_rdp_grab_keyboard: false  # true sends every key to Windows, i3's too, until Right Ctrl
+entra_rdp_sound: true           # sound and microphone through this machine
+entra_rdp_share: ""             # a directory that Windows sees as \\tsclient\host
+entra_rdp_args: []              # more FreeRDP options, such as ["/f"] for full screen
+
+# FreeRDP of Debian 13 itself (3.15) can only sign in by copy and paste, and does not know
+# the broker. The one in Debian's backports does both.
+entra_rdp_freerdp: [freerdp3-x11]
+entra_rdp_tools: [ca-certificates, openssl, xdg-utils, desktop-file-utils]
+
+# FreeRDP's own helper for signing in through the browser. Debian does not package it
+# (https://bugs.debian.org/1158028), so its two scripts come from FreeRDP's release.
+entra_rdp_helper_url: https://raw.githubusercontent.com/FreeRDP/FreeRDP/3.35.1/client/common/xdg-aad-helper
+entra_rdp_helper_files:
+  - name: freerdp-xdg-aad-helper
+    source: xdg-aad-helper.py
+    sha256: f68687966bf68c0d9d727f168457cb22b3139e38c9e1b94b69568cfbe33472b9
+  - name: freerdp-aad-handler
+    source: freerdp_aad_handler.py
+    sha256: be7d7aeb4af06b6dc8b27caf69f3f18e583afd63ad6c06248118ab705e801e79
+
+# true builds a newer FreeRDP than backports has, from Debian's source for its next
+# release. Needed only for computers that refuse the sign-in with 0x80090308.
+entra_rdp_build: false
+entra_rdp_build_version: 3.35.1+dfsg-1
+entra_rdp_build_suffix: "~bpo13+0~sb1"    # lower than what the same version is called once backports has it
+entra_rdp_build_url: https://snapshot.debian.org/archive/debian/20261230T023200Z/pool/main/f/freerdp3
+entra_rdp_build_files:
+  - name: freerdp3_3.35.1+dfsg-1.dsc
+    sha256: d28a45c373c9373f324811ce8461502c135c1998c123c201c065f1e86656e82f
+  - name: freerdp3_3.35.1+dfsg.orig.tar.xz
+    sha256: fe758f7e0348baa9f0c41fbc598d366166c34445d314c37720ab5a133e65752d
+  - name: freerdp3_3.35.1+dfsg-1.debian.tar.xz
+    sha256: 860b7e5c88bbd4edec2a5d7ebf8865a8a0fc2834c2fa2c7e52ef0d1a1891fe5b
+entra_rdp_build_tools: [sbuild, mmdebstrap, uidmap]
+
+# Microsoft packages its broker for Ubuntu and not for Debian. The one for Ubuntu 24.04
+# finds everything it needs in Debian 13; the one for 22.04 does not.
+entra_rdp_broker_repository: https://packages.microsoft.com/ubuntu/24.04/prod
+entra_rdp_broker_suite: noble
+entra_rdp_broker_key: https://packages.microsoft.com/keys/microsoft.asc
+entra_rdp_broker_key_sha256: 2fa9c05d591a1582a9aba276272478c262e95ad00acf60eaee1644d93941e3c6

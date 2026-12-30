@@ -25,9 +25,13 @@
 #  10. The VPN's configuration and login must become private and stay as they were, with
 #      nothing of them in the output, and `sb-vpn` must hand OpenVPN the right options.
 #      While either file is missing the module must say so and still finish.
+#  11. apt must be able to read the sources and pins of the Entra sign-in module, and
+#      what its browser hands a sign-in to must be what FreeRDP's helper would set up
+#      itself. With another file that has Debian's backports, and every answer a no, it
+#      must take its own things away again, once.
 #
-# Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
-# cloned). Uses no sudo and touches nothing outside the scratch directory: package
+# Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are cloned)
+# and to Microsoft's package server (the key of its packages). Uses no sudo and touches nothing outside the scratch directory: package
 # installs, services and other real-system tasks are skipped when sb_root is set.
 #
 #   tests/scratch-run.sh [scratch-dir]
@@ -37,7 +41,8 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="${1:-$(mktemp -d -t sb-scratch.XXXXXX)}"
 root="$work/root"
 home="$work/home"
-mkdir -p "$root/etc/default" "$root/etc/apt/sources.list.d" "$root/etc/apt/apt.conf.d" "$root/etc/systemd/system" "$home"
+mkdir -p "$root/etc/default" "$root/etc/apt/sources.list.d" "$root/etc/apt/apt.conf.d" \
+  "$root/etc/apt/preferences.d" "$root/etc/systemd/system" "$home"
 mkdir -m 700 "$work/run"
 
 # Start from this machine's real files where the modules edit in place.
@@ -73,6 +78,10 @@ json.dump({
     "openvpn_config": f"{work}/home/vpn files/corp.ovpn",
     "openvpn_domain": "corp.example",
     "openvpn_dns": "192.0.2.1",
+    "entra_rdp_host": "PC-1",
+    "entra_rdp_address": "localhost:3390",
+    "entra_rdp_user": "someone@example.org",
+    "entra_rdp_broker": True,
     "base_apt_force_ipv4": True,
     "network_disable_ipv6": True,
 }, open(f"{work}/vars.json", "w"))
@@ -82,6 +91,7 @@ json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
           open(f"{work}/vars-keep-going.json", "w"))
 json.dump({**common, "sb_modules": ["thunderbird"], "thunderbird_default_mail": False},
           open(f"{work}/vars-mail-off.json", "w"))
+json.dump({**common, "sb_modules": ["entra_rdp"]}, open(f"{work}/vars-entra-none.json", "w"))
 vpn = {**common, "sb_modules": ["openvpn"], "openvpn_domain": "corp.example", "openvpn_dns": "192.0.2.1"}
 json.dump({**vpn, "openvpn_config": f"{work}/home/vpn files/corp.ovpn"}, open(f"{work}/vars-vpn.json", "w"))
 json.dump({**vpn, "openvpn_config": f"{work}/home/nowhere/corp.ovpn"}, open(f"{work}/vars-vpn-none.json", "w"))
@@ -311,8 +321,20 @@ mv "$home/vpn files/.login" "$home/vpn files/.login.aside"
 play vpn-no-login vars-vpn.json
 play vpn-none vars-vpn-none.json
 
+echo "== 11. Remote Desktop with Entra sign-in: what apt and the browser make of it, then all answers no"
+mkdir -p "$work/apt/lists/partial" "$work/apt/cache/archives/partial"
+apt_options=(-o "Dir::Etc=$root/etc/apt" -o "Dir::State::Lists=$work/apt/lists" -o "Dir::Cache=$work/apt/cache")
+# Only names what an update would fetch. A file that apt cannot read is an error or a warning.
+{ apt-cache "${apt_options[@]}" policy && apt-get "${apt_options[@]}" --print-uris update; } > "$work/entra-apt" 2>&1 || true
+stat -c %a "$home/.config/rdp-entra" "$home/.config/rdp-entra/config.json" > "$work/entra-modes"
+cp "$home/.config/rdp-entra/config.json" "$work/entra-config.json"
+[ -e "$home/.local/share/applications/rdp-entra.desktop" ] && touch "$work/entra-had-menu"
+echo 'deb http://deb.debian.org/debian trixie-backports main' > "$root/etc/apt/sources.list.d/another.list"
+play entra-none-1 vars-entra-none.json
+play entra-none-2 vars-entra-none.json
+
 python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" "$vm_noboot_rc" "$vm_badname_rc" "$key_stage" <<'PY'
-import json, os, stat, subprocess, sys
+import importlib.machinery, importlib.util, json, os, stat, subprocess, sys
 import xml.etree.ElementTree as ET
 work, root, keep_going_rc, vm_stage = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 build_stage = sys.argv[5]
@@ -685,6 +707,50 @@ if told("vpn") or len(told("vpn-no-login")) != 1 or ".login' is not there yet" n
 if len(told("vpn-none")) != 1 or "nowhere/corp.ovpn' is not there yet" not in told("vpn-none")[0]:
     problems.append(f"VPN   a missing configuration led to these notes: {told('vpn-none')}")
 
+# Stage 11: Remote Desktop with Entra sign-in.
+apt = text(f"{work}/entra-apt")
+fetched = {line.split("'")[1] for line in apt.splitlines() if line.startswith("'")}
+wanted = {"http://deb.debian.org/debian/dists/trixie-backports/InRelease",
+          "https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease"}
+refused = [line for line in apt.splitlines() if line.startswith(("E:", "W:"))]
+if not wanted <= fetched or refused:
+    problems.append(f"ENTRA   apt does not take the module's files: {refused or sorted(fetched)}")
+settings = json.loads(text(f"{work}/entra-config.json"))
+if settings != {"hosts": [{"name": "PC-1", "address": "localhost:3390", "user": "someone@example.org"}],
+                "user": "someone@example.org", "browser": "auto", "check_key": True, "scale": "auto",
+                "grab_keyboard": False, "sound": True, "share": "", "args": []}:
+    problems.append(f"ENTRA   the settings came out as {settings}")
+if text(f"{work}/entra-modes").split() != ["700", "600"]:
+    problems.append(f"ENTRA   the settings got these modes: {text(f'{work}/entra-modes').split()}")
+# FreeRDP's helper writes this file itself when it finds another one, so the two must agree.
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("helper", f"{home}/.local/lib/freerdp-aad/freerdp-xdg-aad-helper")
+helper = importlib.util.module_from_spec(importlib.util.spec_from_loader("helper", loader))
+loader.exec_module(helper)
+if text(f"{home}/.local/share/applications/freerdp-aad-handler.desktop").encode() != \
+        helper.build_desktop_entry(helper.locate_handler_path()):
+    problems.append("ENTRA   FreeRDP's helper would write another file for what the browser hands over")
+if "x-scheme-handler/ms-appx-web=freerdp-aad-handler.desktop" not in applied:
+    problems.append(f"ENTRA   the browser would not hand a sign-in to FreeRDP: {applied}")
+if not os.path.exists(f"{work}/entra-had-menu"):
+    problems.append("ENTRA   the computer has no menu entry")
+for name in ("entra-none-1", "entra-none-2"):
+    for row in load(name):
+        if row["status"] == "failed":
+            problems.append(f"ENTRA   {name}: {row['task']}: {row['msg']}")
+left = [path for path in ("sources.list.d/sb-backports.sources", "sources.list.d/sb-microsoft.sources",
+                          "preferences.d/sb-microsoft", "keyrings/sb-microsoft.asc")
+        if os.path.exists(f"{root}/etc/apt/{path}")]
+if left or os.path.exists(f"{home}/.local/share/applications/rdp-entra.desktop"):
+    problems.append(f"ENTRA   after a no to everything, this is still there: {left or 'the menu entry'}")
+again = [row["task"] for row in load("entra-none-2") if row["status"] == "changed"]
+if again:
+    problems.append(f"ENTRA   a second run changed things again: {again}")
+done = subprocess.run([f"{home}/.local/bin/rdp-entra"], capture_output=True, text=True,
+                      env={**os.environ, "HOME": home, "XDG_CONFIG_HOME": f"{home}/.config"})
+if done.returncode != 1 or "Which computer?" not in done.stderr:
+    problems.append(f"ENTRA   rdp-entra without a saved computer said: {done.stderr.strip()[-300:]}")
+
 for problem in problems:
     print(problem)
 if problems:
@@ -702,5 +768,6 @@ if key_stage == "run":
     print("i3 key: a key that is taken is not set up and the run says so; a free key is, and no key takes it away")
 print("mail: Thunderbird became the program for mail, and a no took only that back")
 print("vpn: its files became private and were not read, and a missing one is reported")
+print("entra sign-in: apt and FreeRDP's helper take what the module wrote, and a no to everything takes it away")
 print("All stages passed. Scratch tree left in", work)
 PY

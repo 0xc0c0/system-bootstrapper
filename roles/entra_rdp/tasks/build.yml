@@ -1,0 +1,92 @@
+---
+# A newer FreeRDP than backports has, from the source package Debian has for its next release.
+#
+# It is built as you, in a small Debian 13 that exists only for the build (sbuild), so the
+# hundreds of packages that the build needs never get onto this machine. That takes a few
+# minutes, once. When backports catches up, its package replaces this one by itself.
+
+- name: See whether FreeRDP is new enough
+  ansible.builtin.shell: >-
+    dpkg --compare-versions "$(dpkg-query --show --showformat='${Version}' freerdp-x11)"
+    ge {{ (entra_rdp_build_version ~ entra_rdp_build_suffix) | quote }}
+  register: entra_rdp_build_have
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Say that FreeRDP would be built
+  ansible.builtin.debug:
+    msg: >-
+      FreeRDP {{ entra_rdp_build_version }} would be built from Debian's source, which takes a
+      few minutes.
+  when:
+    - ansible_check_mode
+    - entra_rdp_build_have.rc != 0
+
+- name: Build FreeRDP from Debian's source
+  when:
+    - sb_live
+    - entra_rdp_build_have.rc != 0
+    - not ansible_check_mode
+  block:
+    - name: Install the tools for the build
+      ansible.builtin.apt:
+        name: "{{ entra_rdp_build_tools }}"
+        state: present
+        install_recommends: false
+      become: true
+
+    # Not in /tmp, which is in memory.
+    - name: Create a directory for the build
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/tmp
+        prefix: sb-freerdp-
+      register: entra_rdp_build_dir
+
+    - name: Download the source
+      ansible.builtin.get_url:
+        url: "{{ entra_rdp_build_url }}/{{ item.name | urlencode }}"
+        dest: "{{ entra_rdp_build_dir.path }}/{{ item.name }}"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0644"
+      loop: "{{ entra_rdp_build_files }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Build the packages
+      ansible.builtin.command:
+        argv:
+          - sbuild
+          - --chroot-mode=unshare
+          - --dist=trixie
+          - --extra-repository=deb http://deb.debian.org/debian trixie-backports main
+          - --append-to-version={{ entra_rdp_build_suffix }}
+          - --maintainer=system-bootstrapper <sb@localhost>
+          - --profiles=nocheck
+          - --no-run-lintian
+          - --no-run-autopkgtest
+          - --no-run-piuparts
+          - --nolog
+          - "{{ entra_rdp_build_files[0].name }}"
+        chdir: "{{ entra_rdp_build_dir.path }}"
+      environment:
+        TMPDIR: /var/tmp
+      changed_when: true
+
+    - name: Install the packages
+      ansible.builtin.shell:
+        cmd: >-
+          apt-get install --yes --quiet
+          ./freerdp-x11_*.deb ./libfreerdp3-3_*.deb ./libfreerdp-client3-3_*.deb ./libwinpr3-3_*.deb
+        chdir: "{{ entra_rdp_build_dir.path }}"
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      become: true
+      changed_when: true
+  always:
+    - name: Remove the directory of the build
+      ansible.builtin.file:
+        path: "{{ entra_rdp_build_dir.path }}"
+        state: absent
+      when: entra_rdp_build_dir.path is defined

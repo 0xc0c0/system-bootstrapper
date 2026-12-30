@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""rdp-entra: open a Windows computer that is joined to Microsoft Entra ID.
+
+  rdp-entra                       open the computer saved by `sb apply -m entra_rdp`
+  rdp-entra NAME                  open another one; NAME is its device name in Entra
+  rdp-entra NAME --address ADDR   when NAME does not lead there: ADDR is an address or a
+                                  tunnel, such as 10.0.0.5 or localhost:3390
+  rdp-entra --check [NAME]        say whether it answers and offers Entra sign-in
+  rdp-entra --forget [NAME]       forget its key, after Windows was installed anew on it
+  rdp-entra NAME -- /f            pass more options on to FreeRDP, here: full screen
+
+The browser shows Microsoft's sign-in page and hands the result back to FreeRDP by
+itself: nothing is copied and pasted. A browser that is signed in already only shows the
+page for a moment. The window tiles like any other and Windows follows its size and the
+session's DPI. The keys of the window manager keep working in it; Right Ctrl lets go of
+the mouse and the keyboard.
+
+The sign-in is for one computer, by its name in Entra. So NAME is never localhost or an
+address: Entra would answer AADSTS293004, because it knows no such computer.
+
+Installed by system-bootstrapper (entra_rdp module). Its settings are in
+~/.config/rdp-entra/config.json, which every `sb apply` writes anew: change them with
+`sb apply --reconfigure -m entra_rdp` or in the answers file, not there.
+"""
+
+import argparse
+import base64
+import collections
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# FreeRDP's own script that opens the sign-in page and passes the answer back. It sits in
+# ~/.local/lib, next to the one the browser hands that answer to.
+MYSELF = Path(__file__).absolute()
+HELPER = MYSELF.parent.parent / "lib" / "freerdp-aad" / "freerdp-xdg-aad-helper"
+
+DEFAULTS = {
+    "hosts": [],                # each with a name, an address and a user; the first is opened when none is named
+    "user": "",                 # the account for computers that have none of their own here
+    "browser": "auto",          # auto takes Firefox when it is installed; otherwise a program that is given the page
+    "check_key": True,          # refuse a computer whose key is not the one it had before
+    "scale": "auto",            # Windows' display scaling in percent, or auto: from Xft.dpi
+    "grab_keyboard": False,     # true hands every key to Windows, the window manager's too, until Right Ctrl
+    "sound": True,
+    "share": "",                # a directory that Windows sees as \\tsclient\host
+    "args": [],                 # more FreeRDP options
+}
+WM_CLASS = "rdp-entra"
+HELPER_BROWSER = "FREERDP_AAD_BROWSER"      # tells FreeRDP's helper what to start: a second rdp-entra
+BROWSER = "RDP_ENTRA_BROWSER"               # tells that one which program opens the page
+
+# The first FreeRDP whose sign-in can go through the browser by itself, and the first that
+# asks for the computer by its device id, which some computers insist on.
+WITH_HELPER = (3, 32)
+WITH_DEVICE_ID = (3, 35, 1)
+
+# RDP's first message (MS-RDPBCGR 2.2.1.1), offering Entra sign-in and nothing else.
+OFFER = bytes.fromhex("030000130ee000000000000100080010000000")
+ENTRA = 0x10
+# For computers that sign their part of the TLS handshake in a way OpenSSL refuses: a key
+# exchange without such a signature (https://github.com/FreeRDP/FreeRDP/issues/14650).
+UNSIGNED_CIPHER = "AES256-GCM-SHA384"
+
+# FreeRDP's exit status for a connection that broke, and for one Windows ended because the
+# account has no right to sign in remotely.
+BROKEN = 147
+NO_RIGHT = 9
+
+
+class Trouble(Exception):
+    """Something the user has to know. The text says what can be done about it."""
+
+
+@dataclass
+class Target:
+    name: str               # the device name in Entra, which the sign-in is for
+    address: str
+    port: int = 3389
+    user: str = ""
+
+    @property
+    def id(self) -> str:
+        """What its key, its lock and its log are kept under. Entra looks at the first part alone, too."""
+        return self.name.split(".")[0].lower()
+
+    @property
+    def place(self) -> str:
+        host = f"[{self.address}]" if ":" in self.address else self.address
+        return host if self.port == 3389 else f"{host}:{self.port}"
+
+
+@dataclass
+class Certificate:
+    """What the computer shows about itself before anybody signs in."""
+    fingerprint: str        # of the whole certificate, which Entra renews every day
+    key: str                # of the key in it, which stays
+    issuer: str = ""
+    device: str = ""        # the device id in Entra
+    names: list[str] = field(default_factory=list)
+    until: str = ""
+    unsigned: bool = False  # answers only a handshake with UNSIGNED_CIPHER
+
+
+def say(text: str) -> None:
+    """To the terminal, and as a desktop notification when started from a key or a menu."""
+    print(f"rdp-entra: {text}", file=sys.stderr, flush=True)
+    if not sys.stderr.isatty() and shutil.which("notify-send"):
+        try:
+            subprocess.run(
+                ["notify-send", "--app-name=rdp-entra", "--hint=string:x-dunst-stack-tag:rdp-entra",
+                 "Remote Desktop", text],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        except subprocess.TimeoutExpired:    # no notification service answers
+            pass
+
+
+# --- Settings, and what is remembered -------------------------------------------------------
+
+def folder(variable: str, default: str) -> Path:
+    return Path(os.environ.get(variable) or Path.home() / default) / "rdp-entra"
+
+
+def load_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        raise Trouble(f"Cannot read {path}: {error}") from error
+
+
+def load_config() -> dict:
+    return {**DEFAULTS, **load_json(folder("XDG_CONFIG_HOME", ".config") / "config.json")}
+
+
+def state(name: str) -> Path:
+    path = folder("XDG_STATE_HOME", ".local/state")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path / name
+
+
+def save_known(known: dict) -> None:
+    path = state("known-computers.json")
+    draft = path.with_suffix(".new")
+    draft.write_text(json.dumps(known, indent=2, sort_keys=True) + "\n")
+    draft.replace(path)
+
+
+# --- Which computer, and where --------------------------------------------------------------
+
+def split_address(text: str) -> tuple[str, int]:
+    """host, host:port, [IPv6]:port, or an IPv6 address by itself."""
+    match = re.fullmatch(r"\[(?P<six>[^\]]+)\](?::(?P<sixport>\d+))?|(?P<host>[^:\s]+)(?::(?P<port>\d+))?", text)
+    if match:
+        port = int(match["sixport"] or match["port"] or 3389)
+        if 0 < port < 65536:
+            return match["six"] or match["host"], port
+    elif is_address(text):
+        return text, 3389
+    raise Trouble(f"'{text}' is not an address such as 10.0.0.5, pc.example.org or localhost:3390.")
+
+
+def is_address(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+def names_a_computer(name: str) -> bool:
+    """Whether Entra can know a computer by this name."""
+    short = name.split(".")[0].lower()
+    return short != "localhost" and not is_address(name) and bool(re.fullmatch(r"[a-z0-9_][a-z0-9_-]{0,62}", short))
+
+
+def choose(config: dict, name: str, address: str, user: str) -> Target:
+    """The computer that is meant: a saved one, or the one described on the command line."""
+    hosts = [{"address": "", "user": "", **host} for host in config["hosts"] if host.get("name")]
+    if not name:
+        if not hosts:
+            raise Trouble("Which computer? Name it: rdp-entra NAME. Or save one with: "
+                          "sb apply --reconfigure -m entra_rdp")
+        name = hosts[0]["name"]
+    host, port = split_address(name)
+    saved = next((entry for entry in hosts if entry["name"].lower() == host.lower()), {"address": "", "user": ""})
+    if address or saved["address"]:
+        place = split_address(address or saved["address"])
+    else:
+        place = host, port
+    return Target(saved.get("name", host), *place, user or saved["user"] or config["user"])
+
+
+# --- A look at the computer, before FreeRDP and the browser start ----------------------------
+
+def exactly(sock: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        piece = sock.recv(count - len(data))
+        if not piece:
+            raise ConnectionResetError("the connection was closed")
+        data += piece
+    return data
+
+
+def knock(target: Target) -> socket.socket:
+    """Connect and ask for Entra sign-in. Returns the connection, ready for TLS."""
+    try:
+        sock = socket.create_connection((target.address, target.port), timeout=10)
+    except socket.gaierror as error:
+        raise Trouble(f"This machine cannot look up '{target.address}'. Is a VPN needed? If it has another address, "
+                      f"give it: rdp-entra {target.name} --address ADDRESS") from error
+    except OSError as error:
+        why = (error.strerror or str(error)).lower()
+        if isinstance(error, TimeoutError):
+            why = "no answer within 10 seconds"
+        raise Trouble(f"Cannot connect to {target.name} at {target.place}: {why}. Is it on, and is a VPN or a "
+                      "tunnel needed?") from error
+    try:
+        sock.sendall(OFFER)
+        head = exactly(sock, 4)
+        reply = head + exactly(sock, max(0, int.from_bytes(head[2:4]) - 4)) if head[0] == 3 else head
+    except OSError as error:
+        sock.close()
+        raise Trouble(f"What answers at {target.place} does not speak Remote Desktop: {error}.") from error
+    if head[0] != 3:
+        sock.close()
+        raise Trouble(f"What answers at {target.place} does not speak Remote Desktop.")
+    if len(reply) < 19 or reply[11] != 2 or int.from_bytes(reply[15:19], "little") != ENTRA:
+        sock.close()
+        raise Trouble(f"{target.name} answers at {target.place}, but does not offer Entra sign-in. It has to be "
+                      "joined to Entra, and run Windows 11, Windows 10 or Windows Server 2022 with the updates of "
+                      "October 2022 or later.")
+    return sock
+
+
+def shake_hands(target: Target, unsigned: bool) -> bytes:
+    """Go through the TLS handshake and return the computer's certificate."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE         # nobody vouches for it; recognise() compares its key
+    if unsigned:
+        context.maximum_version = ssl.TLSVersion.TLSv1_2
+        context.set_ciphers(UNSIGNED_CIPHER)
+    else:
+        context.set_ciphers("DEFAULT:@SECLEVEL=1")      # as tolerant as FreeRDP
+    with knock(target) as sock, context.wrap_socket(sock, server_hostname=target.name) as secured:
+        return secured.getpeercert(binary_form=True)
+
+
+def read_certificate(der: bytes, unsigned: bool) -> Certificate:
+    done = subprocess.run(
+        ["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-issuer", "-enddate", "-pubkey",
+         "-ext", "subjectAltName", "-nameopt", "multiline,utf8,-esc_msb"],
+        input=der, capture_output=True, check=False)
+    text = done.stdout.decode(errors="replace")
+    pem = re.search(r"-----BEGIN PUBLIC KEY-----(.*?)-----END", text, re.S)
+    if done.returncode != 0 or not pem:
+        raise Trouble(f"Cannot read the computer's certificate: {done.stderr.decode(errors='replace').strip()}")
+    subject, _, issuer = text.partition("issuer=")
+
+    def common_name(part: str) -> str:
+        found = re.search(r"^\s*commonName\s*= (.*)$", part, re.M)
+        return found[1].strip() if found else ""
+
+    until = re.search(r"^notAfter=(.*)$", text, re.M)
+    by_entra = common_name(issuer).startswith("MS-Organization-P2P-Access")
+    return Certificate(
+        fingerprint=hashlib.sha256(der).hexdigest(),
+        key="SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(pem[1])).digest()).decode().rstrip("="),
+        issuer=common_name(issuer),
+        device=common_name(subject) if by_entra else "",
+        names=re.findall(r"DNS:([^,\s]+)", text),
+        until=until[1] if until else "",
+        unsigned=unsigned)
+
+
+def look(target: Target) -> Certificate:
+    """The certificate the computer shows, and how to get through the TLS handshake with it."""
+    try:
+        return read_certificate(shake_hands(target, False), False)
+    except OSError as error:            # what ssl raises is one as well
+        problem = error
+    try:
+        return read_certificate(shake_hands(target, True), True)
+    except OSError:
+        raise Trouble(f"{target.name} answers at {target.place}, but no secure connection comes about: "
+                      f"{problem}.") from problem
+
+
+def refuse_name(target: Target) -> Trouble:
+    """What to say about a name that Entra cannot know, with the computer's own when it tells one."""
+    name = "NAME"
+    try:
+        name = next((name.split(".")[0] for name in look(target).names if names_a_computer(name)), name)
+    except Trouble:
+        pass
+    told = f"The computer that answers there calls itself {name}. If that is the one" if name != "NAME" else \
+        "On the computer it is under Settings, System, About. With it"
+    return Trouble(f"Microsoft signs you in to one computer, by its name in Entra, and '{target.name}' is not such a "
+                   f"name. {told}: rdp-entra {name} --address {target.place}")
+
+
+def recognise(config: dict, target: Target, seen: Certificate) -> None:
+    """Accept a computer the first time, and from then on only with the key it had."""
+    known = load_json(state("known-computers.json"))
+    before = known.get(target.id)
+    if before and before["key"] != seen.key and config["check_key"]:
+        same = " It shows the same device id as before." if seen.device and seen.device == before.get("device") else ""
+        # Windows' own certificate lives for six months, and its successor has a new key.
+        harmless = "Windows was installed or joined to Entra anew" if seen.device else \
+            "Windows made itself a new certificate, as it does twice a year, or was installed anew"
+        raise Trouble(f"What answers at {target.place} does not have the key that {target.name} had on "
+                      f"{before['since']}.{same} Either {harmless}, or this is another computer. If it is the right "
+                      f"one: rdp-entra --forget {target.name}")
+    if not before or before["key"] != seen.key:
+        if config["check_key"]:
+            say(f"{target.name} is new here. From now on it is recognised by its key, {seen.key}.")
+        known[target.id] = {"key": seen.key, "device": seen.device, "since": time.strftime("%Y-%m-%d")}
+        save_known(known)
+
+
+# --- FreeRDP and the browser ----------------------------------------------------------------
+
+def dotted(version: tuple[int, ...]) -> str:
+    return ".".join(map(str, version))
+
+
+def freerdp_version() -> tuple[int, ...]:
+    try:
+        told = subprocess.run(["xfreerdp3", "/version"], capture_output=True, text=True, check=False).stdout
+    except FileNotFoundError as error:
+        raise Trouble("FreeRDP is not installed. Run: sb apply -m entra_rdp") from error
+    if not HELPER.is_file():
+        raise Trouble(f"{HELPER} is missing, and without it nothing opens the sign-in page. Run: sb apply -m entra_rdp")
+    found = re.search(r"version (\d+)\.(\d+)\.(\d+)", told)
+    version = tuple(int(number) for number in found.groups()) if found else (0,)
+    if version < WITH_HELPER:
+        raise Trouble(f"FreeRDP {dotted(version)} cannot sign in through the browser by itself. "
+                      "Run: sb apply -m entra_rdp")
+    return version
+
+
+def browser(config: dict) -> str:
+    """The program that opens the sign-in page."""
+    wanted = [config["browser"]] if config["browser"] != "auto" else ["firefox-esr", "firefox", "xdg-open"]
+    program = next((name for name in wanted if shutil.which(name)), None)
+    if program is None:
+        raise Trouble(f"The browser for the sign-in is not installed: {wanted[0]}")
+    return program
+
+
+def open_page(url: str) -> int:
+    """Open the sign-in page. FreeRDP's helper calls this in a rdp-entra of its own.
+
+    The browser may be started by this. It then has to outlive FreeRDP, the terminal and a
+    Ctrl-C in it, so it gets a session of its own and nothing of theirs to write to.
+    """
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    own = {name: value for name, value in os.environ.items() if name not in (BROWSER, HELPER_BROWSER)}
+    subprocess.Popen([os.environ[BROWSER], url], start_new_session=True, env=own, **quiet)
+    return 0
+
+
+def scale_percent(setting) -> int:
+    """Windows' display scaling. `auto` follows the DPI this X session renders text at."""
+    if str(setting) != "auto":
+        return max(100, min(500, int(setting)))
+    dpi = 96.0
+    try:
+        resources = subprocess.run(["xrdb", "-query"], capture_output=True, text=True, check=False, timeout=5).stdout
+        found = re.search(r"^Xft\.dpi:\s*([\d.]+)", resources, re.M)
+        dpi = float(found[1]) if found else dpi
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return max(100, min(500, round(dpi / 96 * 4) * 25))
+
+
+def freerdp_args(config: dict, target: Target, seen: Certificate, extra: list[str]) -> list[str]:
+    percent = scale_percent(config["scale"])
+    args = [
+        f"/v:{target.place}",
+        "/sec:aad",
+        # The computer whose sign-in is asked for. Without it FreeRDP takes the address.
+        f"/server-name:{target.name}",
+        # Only the certificate that was looked at. `ignore` and `tofu` would also switch off
+        # the check of Microsoft's own certificate when FreeRDP fetches the sign-in.
+        f"/cert:deny,fingerprint:sha256:{seen.fingerprint}",
+        f"/azure:auth-helper:{HELPER}",
+        "+dynamic-resolution",
+        f"/scale-desktop:{percent}",
+        f"/scale:{100 if percent < 120 else 140 if percent < 160 else 180}",
+        "+clipboard",
+        "/network:auto",
+        "/gfx",
+        f"/wm-class:{WM_CLASS}",
+        f"/t:{target.name}",
+        "+grab-mouse",
+        "+mouse-motion",
+    ]
+    if seen.unsigned:
+        args.append(f"/tls:enforce:1.2,ciphers:{UNSIGNED_CIPHER}")
+    if target.user:
+        args.append(f"/u:{target.user}")
+    if not config["grab_keyboard"]:
+        args.append("-grab-keyboard")
+    if config["sound"]:
+        args += ["/sound", "/microphone"]
+    if config["share"]:
+        args.append(f"/drive:host,{Path(config['share']).expanduser()}")
+    return args + [str(arg) for arg in config["args"]] + extra
+
+
+def run(args: list[str], target: Target, page_opener: str, verbose: bool) -> tuple[int, str]:
+    """One start of FreeRDP. Returns its exit status and the last of what it said."""
+    said: collections.deque[str] = collections.deque(maxlen=1000)
+    log = state(f"{target.id}.log")
+    client = subprocess.Popen(
+        ["xfreerdp3", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+        env={**os.environ, HELPER_BROWSER: str(MYSELF), BROWSER: page_opener})
+
+    def listen() -> None:
+        with client.stdout as lines, open(log, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as copy:
+            for line in lines:
+                said.append(line)
+                copy.write(line)
+                copy.flush()
+                if verbose:
+                    print(line, end="", file=sys.stderr, flush=True)
+                if "navigate: opening" in line:
+                    say(f"Microsoft's sign-in page for {target.name} opens in the browser.")
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    status = client.wait()
+    listener.join(timeout=3)
+    return status, "".join(said)
+
+
+def only_one(target: Target):
+    """A lock on this computer, or None when another rdp-entra has it open; that one is then shown."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or state("")
+    lock = open(Path(runtime) / f"rdp-entra-{target.id}.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except OSError:
+        lock.close()
+    if shutil.which("i3-msg"):
+        subprocess.run(["i3-msg", f'[class="^{WM_CLASS}$" title="^{target.name}$"] focus'],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return None
+
+
+def explain(status: int, said: str, target: Target, version: tuple[int, ...], took: float) -> str:
+    """Why a session did not come about, or did not last."""
+    refusal = re.search(r"Authentication result: (.+?) \((0x[0-9a-f]{8})\)", said)
+    if refusal and refusal[1] == "SEC_E_INVALID_TOKEN" and version < WITH_DEVICE_ID:
+        return (f"{target.name} did not accept the sign-in ({refusal[2]}). Some computers want it to be for their "
+                f"device id, which FreeRDP can do from {dotted(WITH_DEVICE_ID)} on, and this is {dotted(version)}. To "
+                "have sb build the newer one, add 'entra_rdp_build: true' under vars: in "
+                "~/.config/system-bootstrapper/host.yml and run: sb apply -m entra_rdp")
+    if status == NO_RIGHT or refusal and refusal[1] in ("E_ACCESSDENIED", "STATUS_LOGON_FAILURE"):
+        account = target.user or "someone@example.org"
+        return (f"{target.name} does not let this account in over Remote Desktop. An administrator allows it there "
+                f'with: net localgroup "Remote Desktop Users" /add "AzureAD\\{account}"')
+    if refusal:
+        return f"{target.name} did not accept the sign-in: {refusal[1]} ({refusal[2]})."
+    microsoft = re.search(r"AADSTS\d+: [^\"\\\r\n]+", said)
+    if microsoft:
+        return f"Microsoft refused the sign-in. {microsoft[0]}"
+    if "could not read response" in said:
+        return ("Microsoft's answer did not reach FreeRDP in one piece, twice in a row. That happens behind a proxy "
+                "that looks into secure connections; try without it.")
+    if "navigate failed: timeout" in said:
+        return "Nobody finished the sign-in in the browser within three minutes."
+    if status == BROKEN and "navigate: opening" in said and took > 100:
+        return (f"{target.name} waits about two minutes for the sign-in and then hangs up. The browser is signed in by "
+                "now, so try again: this time it takes a moment.")
+    if status == BROKEN:
+        return f"The connection to {target.name} broke."
+    return f"FreeRDP ended with status {status}."
+
+
+def connect(config: dict, target: Target, extra: list[str], verbose: bool) -> int:
+    version = freerdp_version()
+    page_opener = browser(config)
+    lock = only_one(target)
+    if lock is None:
+        say(f"{target.name} is open already.")
+        return 0
+    with lock:
+        seen = look(target)
+        recognise(config, target, seen)
+        args = freerdp_args(config, target, seen, extra)
+        for attempt in (1, 2):
+            started = time.monotonic()
+            status, said = run(args, target, page_opener, verbose)
+            # FreeRDP gives up when the head and the body of an answer of Microsoft's arrive apart.
+            if attempt == 1 and status >= 128 and "could not read response" in said:
+                say("Microsoft's answer did not arrive in one piece. Trying once more.")
+                continue
+            break
+    if 0 <= status < 128 and status != NO_RIGHT:
+        return 0
+    say(f"{explain(status, said, target, version, time.monotonic() - started)}\n"
+        f"What FreeRDP said is in {state(target.id + '.log')}")
+    return 1
+
+
+def check(target: Target) -> int:
+    seen = look(target)
+    before = load_json(state("known-computers.json")).get(target.id)
+    if not before:
+        remembered = "not seen before"
+    elif before["key"] == seen.key:
+        remembered = f"known since {before['since']}"
+    else:
+        remembered = f"NOT the one it had on {before['since']}"
+    print(f"{target.name} answers at {target.place} and offers Entra sign-in")
+    print(f"certificate: issued by {seen.issuer or 'nobody'}, valid until {seen.until or 'nobody knows'}")
+    print(f"device id:   {seen.device or 'not in the certificate'}")
+    print(f"names:       {', '.join(seen.names) or 'none in the certificate'}")
+    print(f"key:         {seen.key}, {remembered}")
+    if seen.unsigned:
+        print(f"TLS:         signs in a way OpenSSL refuses, so FreeRDP is told to use {UNSIGNED_CIPHER}")
+    return 1 if before and before["key"] != seen.key else 0
+
+
+def forget(target: Target) -> int:
+    known = load_json(state("known-computers.json"))
+    if known.pop(target.id, None) is None:
+        print(f"No key of {target.name} is remembered.")
+    else:
+        save_known(known)
+        print(f"The key of {target.name} is forgotten. The next connection accepts the one it has then.")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 1 and argv[0].startswith("https://") and os.environ.get(BROWSER):
+        return open_page(argv[0])
+    cut = argv.index("--") if "--" in argv else len(argv)
+    parser = argparse.ArgumentParser(
+        prog="rdp-entra", usage="rdp-entra [options] [NAME] [-- FREERDP-OPTION ...]",
+        description="Open a Windows computer that is joined to Microsoft Entra ID, signing in through the browser. "
+                    "Right Ctrl lets go of the mouse and the keyboard.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="say whether the computer answers and offers Entra sign-in")
+    mode.add_argument("--forget", action="store_true", help="forget its key, after Windows was installed anew on it")
+    parser.add_argument("--address", default="", metavar="ADDR",
+                        help="where it is, when NAME does not lead there: 10.0.0.5, localhost:3390")
+    parser.add_argument("--user", default="", metavar="ACCOUNT", help="the work account to sign in with")
+    parser.add_argument("--verbose", action="store_true", help="show what FreeRDP says")
+    parser.add_argument("name", nargs="?", default="", metavar="NAME",
+                        help="the computer's name in Entra; the saved one when left out")
+    options = parser.parse_args(argv[:cut])
+    try:
+        config = load_config()
+        target = choose(config, options.name, options.address, options.user)
+        if options.forget:
+            return forget(target)
+        if not names_a_computer(target.name):
+            raise refuse_name(target)
+        if options.check:
+            return check(target)
+        return connect(config, target, argv[cut + 1:], options.verbose)
+    except Trouble as trouble:
+        say(str(trouble))
+        return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)

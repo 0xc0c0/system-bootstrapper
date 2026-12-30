@@ -1,0 +1,77 @@
+title: Remote Desktop with Entra sign-in
+description: Opens Windows computers that are joined to Microsoft Entra ID; `rdp-entra` signs in through the browser.
+kind: optional
+order: 145
+questions:
+  - var: entra_rdp_host
+    prompt: The Windows computer's device name in Entra (empty to name one when you connect)
+    type: text
+    help: "On the computer it is under Settings, System, About. Entra signs you in to a computer by this name, so it cannot be localhost or an address."
+    match: '(?!(?i:localhost)(?:\.|$))(?!\d+(?:\.\d+){3}$)[A-Za-z0-9_][A-Za-z0-9_-]{0,62}(?:\.[A-Za-z0-9-]+)*'
+    match_help: a device name such as PC-0815, not localhost and not an address
+  - var: entra_rdp_address
+    prompt: Where it is, if that name does not lead there (such as 10.0.0.5 or localhost:3390; empty if it does)
+    type: text
+    match: '[^\s:]+(?::\d+)?|\[[0-9A-Fa-f:]+\](?::\d+)?|[0-9A-Fa-f:]+'
+    match_help: an address or a name, with a port after a colon if it is not 3389
+  - var: entra_rdp_user
+    prompt: Work account that signs in (such as someone@example.org; empty to type it in the browser)
+    type: text
+    match: '[^\s@]+@[^\s@]+'
+    match_help: an account such as someone@example.org
+  - var: entra_rdp_broker
+    prompt: Install Microsoft's identity broker too?
+    type: bool
+    default: false
+    help: "Only for an organisation that lets in nothing but registered devices. It registers this machine there. Microsoft makes it for Ubuntu and does not support it on Debian."
+checks:
+  - name: FreeRDP can sign in to Entra
+    command: |
+      build=$(xfreerdp3 /buildconfig 2>/dev/null)
+      for part in WITH_AAD WITH_SSO_MIB; do
+        case $build in *"$part=ON"*) ;; *) echo "${build:+built without $part}"; exit 1 ;; esac
+      done
+      xfreerdp3 /version
+    show: true
+    hint: "Run: sb apply -m entra_rdp"
+  - name: rdp-entra is installed
+    command: test -x "$HOME/.local/bin/rdp-entra" && test -x "$HOME/.local/lib/freerdp-aad/freerdp-xdg-aad-helper"
+    hint: "Run: sb apply -m entra_rdp"
+  - name: The browser hands a sign-in back to FreeRDP
+    command: |
+      opens=$(xdg-mime query default x-scheme-handler/ms-appx-web)
+      [ "$opens" = freerdp-aad-handler.desktop ] || { echo "it goes to ${opens:-nothing}"; exit 1; }
+      test -x "$HOME/.local/lib/freerdp-aad/freerdp-aad-handler"
+    show: true
+    hint: "Run: sb apply -m entra_rdp"
+  - name: Firefox does so without a question
+    command: grep -q ms-appx-web /etc/firefox-esr/sb-entra-rdp.js
+    hint: "Run: sb apply -m entra_rdp"
+  - name: Microsoft's identity broker answers
+    command: |
+      busctl --system --timeout=10 call com.microsoft.identity.devicebroker1 /com/microsoft/identity/devicebroker1 \
+        org.freedesktop.DBus.Peer Ping
+    when: {entra_rdp_broker: true}
+    show: true
+    hint: "Run: sb apply -m entra_rdp"
+  - name: It answers in your session, too
+    command: |
+      busctl --user --timeout=10 call com.microsoft.identity.broker1 /com/microsoft/identity/broker1 \
+        org.freedesktop.DBus.Peer Ping
+    when: {entra_rdp_broker: true}
+    warn: true
+    show: true
+    hint: >-
+      It needs a desktop session, and to know its display. In a terminal there, run:
+      dbus-update-activation-environment --systemd DISPLAY XAUTHORITY
+  - name: The saved computer offers Entra sign-in
+    command: |
+      "$HOME/.local/bin/rdp-entra" --check {{ entra_rdp_host|q }}
+    only_if: test -n {{ entra_rdp_host|q }} && test -x "$HOME/.local/bin/rdp-entra"
+    warn: true
+    show: true
+    hint: "It may be off, or need a VPN or a tunnel. What rdp-entra NAME says tells more."
+message: |
+  Remote Desktop with Entra sign-in: `rdp-entra NAME` opens a computer by its device name
+  in Entra, `rdp-entra` alone the saved one. The browser opens for the sign-in and
+  FreeRDP goes on by itself. Right Ctrl lets go of the mouse and the keyboard.

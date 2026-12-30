@@ -60,6 +60,7 @@ the user-facing description; this file is what to know before changing the code.
 python3 -m unittest discover -s tests                 # static; no Ansible needed
 python3 -m unittest discover -s roles/displays/tests  # sb-displays with stand-in commands (40 s)
 python3 -m unittest discover -s roles/windows_vm/tests  # sb-winvm with stand-in commands
+python3 -m unittest discover -s roles/entra_rdp/tests   # rdp-entra with stand-in commands
 tests/scratch-run.sh        # dry run, apply, apply again, and a failing module, in a scratch tree;
                             # also the Windows VM definition (libvirt's test driver) and its
                             # build against stand-in virsh and virt-install (tests/stand-ins)

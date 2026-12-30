@@ -1,0 +1,28 @@
+---
+# "no" after a "yes". A broker that something else installed is left alone.
+
+- name: See whether this module had added Microsoft's packages
+  ansible.builtin.stat:
+    path: "{{ sb_root }}/etc/apt/sources.list.d/sb-microsoft.sources"
+  register: entra_rdp_broker_before
+
+- name: Remove Microsoft's identity broker
+  ansible.builtin.apt:
+    name: microsoft-identity-broker
+    state: absent
+  become: true
+  when:
+    - sb_live
+    - entra_rdp_broker_before.stat.exists
+
+# The source last: as long as it is there, a run that failed half-way is made good.
+- name: Remove Microsoft's packages from apt's sources
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/apt/{{ item }}"
+    state: absent
+  loop:
+    - keyrings/sb-microsoft.asc
+    - preferences.d/sb-microsoft
+    - sources.list.d/sb-microsoft.sources
+  become: true
+  when: entra_rdp_broker_before.stat.exists

@@ -1,0 +1,12 @@
+{
+  "hosts": {{ (([{'name': entra_rdp_host, 'address': entra_rdp_address, 'user': entra_rdp_user}]
+              if entra_rdp_host | length > 0 else []) + entra_rdp_more_hosts) | to_json }},
+  "user": {{ entra_rdp_user | to_json }},
+  "browser": {{ entra_rdp_browser | to_json }},
+  "check_key": {{ (entra_rdp_check_key | bool) | to_json }},
+  "scale": {{ entra_rdp_scale | to_json }},
+  "grab_keyboard": {{ (entra_rdp_grab_keyboard | bool) | to_json }},
+  "sound": {{ (entra_rdp_sound | bool) | to_json }},
+  "share": {{ entra_rdp_share | to_json }},
+  "args": {{ entra_rdp_args | to_json }}
+}
