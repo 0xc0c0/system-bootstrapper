@@ -1,0 +1,17 @@
+---
+# Private to a machine, so they are asked for and kept in its answers file.
+openvpn_config: ""         # the .ovpn file; it and its credentials stay where you put them
+openvpn_domain: ""         # names in this domain are looked up inside the VPN
+openvpn_dns: ""            # the VPN's own DNS server, which knows them
+
+# What `sb-vpn` passes as --data-ciphers. OpenVPN 2.6 no longer offers AES-256-CBC by
+# itself, and some servers know nothing newer. Empty leaves the choice to OpenVPN.
+openvpn_data_ciphers: AES-256-CBC
+
+# Where the filter in front of the VPN's DNS server listens (see tasks/main.yml).
+openvpn_filter_address: 127.0.0.153
+
+openvpn_packages:
+  - openvpn
+  - systemd-resolved
+  - dnsmasq-base

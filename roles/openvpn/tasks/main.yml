@@ -1,0 +1,197 @@
+---
+# OpenVPN on Linux does not touch DNS by itself, and names that exist in public DNS as
+# well then lead to the public web server. Three parts keep them inside the VPN:
+#
+# - systemd-resolved can ask a different DNS server for one domain. `sb-vpn` connects
+#   with a hook that sets this on the tunnel, so it holds only while the VPN is up.
+# - The VPN's DNS server may pass on public HTTPS records and IPv6 addresses for names it
+#   answers itself. Firefox hangs on the first, and every program follows the second to
+#   the public server on a network with IPv6. A small dnsmasq in between drops both.
+# - Firefox does not hand these names to DNS over HTTPS.
+
+# Without the recommended packages: they are for running a certificate authority, and
+# bring a second smart-card stack that the yubikey module does not expect.
+- name: Install OpenVPN, systemd-resolved and dnsmasq
+  ansible.builtin.apt:
+    name: "{{ openvpn_packages }}"
+    state: present
+    install_recommends: false
+  become: true
+  register: openvpn_install
+  when: sb_live
+
+# apt starts the service a second before D-Bus learns that it may have its name. Nobody
+# can reach it after that, and every program that tries waits 25 seconds, until it is
+# started again.
+- name: See whether systemd-resolved answers
+  ansible.builtin.command: busctl --timeout=5 call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.DBus.Peer Ping
+  register: openvpn_resolved
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - sb_live
+    - openvpn_install is not changed
+
+- name: Restart systemd-resolved
+  ansible.builtin.systemd_service:
+    name: systemd-resolved.service
+    enabled: true
+    state: restarted
+  become: true
+  when:
+    - sb_live
+    - openvpn_install is changed or openvpn_resolved.rc != 0
+    - not (ansible_check_mode and openvpn_install is changed)
+
+# The install made /etc/resolv.conf point to systemd-resolved, which knows no DNS server
+# until NetworkManager hands it the network's own.
+- name: Have NetworkManager pass the network's DNS servers to systemd-resolved
+  ansible.builtin.command: nmcli general reload
+  become: true
+  when:
+    - sb_live
+    - openvpn_install is changed
+    - not ansible_check_mode
+
+- name: Wait until names resolve again
+  ansible.builtin.command: getent ahostsv4 deb.debian.org
+  register: openvpn_lookup
+  until: openvpn_lookup.rc == 0
+  retries: 15
+  delay: 2
+  changed_when: false
+  when:
+    - sb_live
+    - openvpn_install is changed
+    - not ansible_check_mode
+
+- name: Create the OpenVPN configuration directory
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/openvpn"
+    state: directory
+    mode: "0755"
+  become: true
+  register: openvpn_etc_dir
+
+- name: Configure the filter for the VPN's DNS server
+  ansible.builtin.template:
+    src: dns-filter.conf.j2
+    dest: "{{ sb_root }}/etc/openvpn/sb-dns-filter.conf"
+    mode: "0644"
+  become: true
+  when: not (ansible_check_mode and openvpn_etc_dir is changed)
+  notify: Restart the filter for the VPN's DNS server
+
+- name: Install the service that runs the filter
+  ansible.builtin.template:
+    src: sb-vpn-dns.service.j2
+    dest: "{{ sb_root }}/etc/systemd/system/sb-vpn-dns.service"
+    mode: "0644"
+  become: true
+  register: openvpn_unit
+  notify: Restart the filter for the VPN's DNS server
+
+- name: Run the filter now and at boot
+  ansible.builtin.systemd_service:
+    name: sb-vpn-dns.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  become: true
+  when:
+    - sb_live
+    - not (ansible_check_mode and (openvpn_install is changed or openvpn_unit is changed))
+
+- name: Install the hook that sends the VPN's names to its DNS server
+  ansible.builtin.template:
+    src: split-dns.j2
+    dest: "{{ sb_root }}/etc/openvpn/sb-split-dns"
+    mode: "0755"
+  become: true
+  when: not (ansible_check_mode and openvpn_etc_dir is changed)
+
+- name: Create ~/.local/bin
+  ansible.builtin.file:
+    path: "{{ sb_home }}/.local/bin"
+    state: directory
+  register: openvpn_bin_dir
+
+- name: Install sb-vpn, which connects the VPN
+  ansible.builtin.template:
+    src: sb-vpn.j2
+    dest: "{{ sb_home }}/.local/bin/sb-vpn"
+    mode: "0755"
+  when: not (ansible_check_mode and openvpn_bin_dir is changed)
+
+# Debian's Firefox reads every .js file in this directory. It has a file of its own here,
+# so the policy file belongs to the firefox module alone.
+- name: Create Firefox's directory for system-wide preferences
+  ansible.builtin.file:
+    path: "{{ sb_root }}/etc/firefox-esr"
+    state: directory
+    mode: "0755"
+  become: true
+  register: openvpn_firefox_dir
+
+- name: Keep Firefox from asking DNS over HTTPS for the VPN's names
+  ansible.builtin.template:
+    src: firefox.js.j2
+    dest: "{{ sb_root }}/etc/firefox-esr/sb-openvpn.js"
+    mode: "0644"
+  become: true
+  when: not (ansible_check_mode and openvpn_firefox_dir is changed)
+
+# --- The files you bring: a private key and a login -----------------------------------
+# Nothing here reads them into Ansible, whose output is logged. Only the name of the
+# credentials file is looked up.
+
+- name: Look for the VPN's configuration
+  ansible.builtin.stat:
+    path: "{{ openvpn_config }}"
+    get_checksum: false
+  register: openvpn_file
+
+- name: Say that the VPN's configuration is still missing
+  ansible.builtin.debug:
+    msg: >-
+      '{{ openvpn_config }}' is not there yet. Copy it from a machine that has it, along
+      with the credentials file it names, and run: sb apply -m openvpn
+  when: not openvpn_file.stat.exists
+
+- name: Read which credentials file the configuration names
+  ansible.builtin.command:
+    argv: [sed, -nE, 's/^[[:space:]]*auth-user-pass[[:space:]]+"?([^"[:space:]#;]+).*/\1/p', "{{ openvpn_config }}"]
+  register: openvpn_login
+  changed_when: false
+  check_mode: false
+  when: openvpn_file.stat.exists
+
+- name: Look for the credentials file
+  ansible.builtin.stat:
+    path: "{{ openvpn_login_file }}"
+    get_checksum: false
+  register: openvpn_login_stat
+  vars: &login
+    openvpn_login_name: "{{ openvpn_login.stdout_lines | default([]) | first | default('') }}"
+    openvpn_login_file: >-
+      {{ openvpn_login_name if openvpn_login_name.startswith('/')
+         else openvpn_config | dirname + '/' + openvpn_login_name }}
+  when: openvpn_file.stat.exists and openvpn_login_name | length > 0
+
+- name: Say that the credentials file is still missing
+  ansible.builtin.debug:
+    msg: "'{{ openvpn_login_file }}' is not there yet. '{{ openvpn_config | basename }}' reads the VPN login from it."
+  vars: *login
+  when:
+    - openvpn_login_stat.stat is defined
+    - not openvpn_login_stat.stat.exists
+
+- name: Keep the VPN's key and login readable by you alone
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: file
+    mode: "0600"
+  loop: >-
+    {{ ([openvpn_config] if openvpn_file.stat.exists else [])
+       + ([openvpn_login_stat.stat.path] if (openvpn_login_stat.stat | default({})).exists | default(false) else []) }}

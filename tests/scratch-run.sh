@@ -22,6 +22,9 @@
 #      A free one must, and answering with no key must take it away again.
 #   9. Answering no to "Open mail links in Thunderbird" after a yes must take Thunderbird
 #      out of the default applications, once, and leave every other entry alone.
+#  10. The VPN's configuration and login must become private and stay as they were, with
+#      nothing of them in the output, and `sb-vpn` must hand OpenVPN the right options.
+#      While either file is missing the module must say so and still finish.
 #
 # Needs Ansible and network access to GitHub (oh-my-zsh, the dotfiles and cmm are
 # cloned). Uses no sudo and touches nothing outside the scratch directory: package
@@ -34,7 +37,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="${1:-$(mktemp -d -t sb-scratch.XXXXXX)}"
 root="$work/root"
 home="$work/home"
-mkdir -p "$root/etc/default" "$root/etc/apt/sources.list.d" "$root/etc/apt/apt.conf.d" "$root/etc/systemd" "$home"
+mkdir -p "$root/etc/default" "$root/etc/apt/sources.list.d" "$root/etc/apt/apt.conf.d" "$root/etc/systemd/system" "$home"
 mkdir -m 700 "$work/run"
 
 # Start from this machine's real files where the modules edit in place.
@@ -43,6 +46,14 @@ cp /etc/default/grub "$root/etc/default/grub"
 [ -f /etc/apt/sources.list.d/debian.sources ] && cp /etc/apt/sources.list.d/debian.sources "$root/etc/apt/sources.list.d/"
 [ -L /etc/localtime ] && ln -s "$(readlink -f /etc/localtime)" "$root/etc/localtime"
 : > "$work/windows.iso"
+
+# A VPN configuration as it may arrive on a new machine: readable by all, in a directory
+# with a space in its name, and with its credentials file beside it.
+mkdir -p "$home/vpn files"
+printf 'client\nauth-user-pass .login # beside this file\n<key>\nSCRATCH-KEY\n</key>\n' > "$home/vpn files/corp.ovpn"
+printf 'someone\nSCRATCH-PASSWORD\n' > "$home/vpn files/.login"
+chmod 644 "$home/vpn files/corp.ovpn" "$home/vpn files/.login"
+(cd "$home/vpn files" && sha256sum corp.ovpn .login) > "$work/vpn-files.sha256"
 
 cd "$repo"
 python3 - "$work" "$root" <<'PY'
@@ -59,6 +70,9 @@ json.dump({
     "kernel_params_extra": "processor.max_cstate=1 scratch.test=1",
     "windows_vm_iso": f"{work}/windows.iso",
     "windows_vm_password": "scratch & <test>",
+    "openvpn_config": f"{work}/home/vpn files/corp.ovpn",
+    "openvpn_domain": "corp.example",
+    "openvpn_dns": "192.0.2.1",
     "base_apt_force_ipv4": True,
     "network_disable_ipv6": True,
 }, open(f"{work}/vars.json", "w"))
@@ -68,6 +82,9 @@ json.dump({**common, "sb_modules": ["t_change_then_fail", "t_after"]},
           open(f"{work}/vars-keep-going.json", "w"))
 json.dump({**common, "sb_modules": ["thunderbird"], "thunderbird_default_mail": False},
           open(f"{work}/vars-mail-off.json", "w"))
+vpn = {**common, "sb_modules": ["openvpn"], "openvpn_domain": "corp.example", "openvpn_dns": "192.0.2.1"}
+json.dump({**vpn, "openvpn_config": f"{work}/home/vpn files/corp.ovpn"}, open(f"{work}/vars-vpn.json", "w"))
+json.dump({**vpn, "openvpn_config": f"{work}/home/nowhere/corp.ovpn"}, open(f"{work}/vars-vpn-none.json", "w"))
 json.dump({**common, "sb_modules": ["windows_vm"], "windows_vm_iso": f"{work}/windows.iso",
            "windows_vm_password": "scratch & <test>"}, open(f"{work}/vars-vm-key.json", "w"))
 # Stage 6 runs the module as on a real system (no sb_root), so every path it uses is
@@ -268,6 +285,31 @@ sed -i 's|^message/rfc822=.*|message/rfc822=another-mail-program.desktop|' "$hom
 echo 'x-scheme-handler/https=a-browser.desktop' >> "$home/.config/mimeapps.list"
 play mail-off-1 vars-mail-off.json
 play mail-off-2 vars-mail-off.json
+
+echo "== 10. The VPN's files: private and unread, then missing"
+(cd "$home/vpn files" && sha256sum --quiet -c "$work/vpn-files.sha256") || touch "$work/vpn-files-changed"
+stat -c %a "$home/vpn files/corp.ovpn" "$home/vpn files/.login" > "$work/vpn-modes"
+chmod 644 "$home/vpn files/corp.ovpn" "$home/vpn files/.login"
+play vpn vars-vpn.json --diff -vv > "$work/vpn-output"
+mkdir -p "$work/vpn-bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@"\n' > "$work/vpn-bin/sudo"
+chmod 755 "$work/vpn-bin/sudo"
+PATH="$work/vpn-bin:$PATH" "$home/.local/bin/sb-vpn" --verb 4 > "$work/vpn-argv"
+# The hook, against a stand-in resolvectl: first with the domain on the tunnel alone,
+# then with a Wi-Fi connection that has it too.
+cat > "$work/vpn-bin/resolvectl" <<'SH'
+#!/bin/sh
+echo "$*" >> "$VPN_CALLS"
+[ "$*" = domain ] && printf 'Global:\nLink 2 (wlan0):%s\nLink 5 (tun0): ~corp.example\n' "$VPN_CLAIM"
+exit 0
+SH
+chmod 755 "$work/vpn-bin/resolvectl"
+hook() { dev=tun0 VPN_CALLS="$work/vpn-resolvectl" PATH="$work/vpn-bin:$PATH" "$root/etc/openvpn/sb-split-dns" 2>&1; }
+VPN_CLAIM=' x.corp.example' hook > "$work/vpn-hook-alone"
+VPN_CLAIM=' home.example corp.example' hook > "$work/vpn-hook-claimed"
+mv "$home/vpn files/.login" "$home/vpn files/.login.aside"
+play vpn-no-login vars-vpn.json
+play vpn-none vars-vpn-none.json
 
 python3 - "$work" "$root" "$keep_going_rc" "$vm_stage" "$build_stage" "$vm_fail_rc" "$vm_noboot_rc" "$vm_badname_rc" "$key_stage" <<'PY'
 import json, os, stat, subprocess, sys
@@ -609,6 +651,40 @@ again = [row["task"] for row in load("mail-off-2") if row["status"] == "changed"
 if again:
     problems.append(f"MAIL   a second run changed things again: {again}")
 
+# Stage 10: the VPN.
+def text(path):
+    with open(path) as handle:
+        return handle.read()
+
+def told(name):
+    return [row["msg"] for row in load(name) if row["status"] == "ok" and row["action"].endswith("debug")]
+
+if os.path.exists(f"{work}/vpn-files-changed"):
+    problems.append("VPN   the configuration or the login was changed")
+if text(f"{work}/vpn-modes").split() != ["600", "600"]:
+    problems.append(f"VPN   the files got these modes: {text(f'{work}/vpn-modes').split()}")
+if "SCRATCH-" in text(f"{work}/vpn-output") + text(f"{work}/report-vpn.jsonl") + text(f"{work}/report-1.jsonl"):
+    problems.append("VPN   the key or the password is in the output")
+wanted = ["openvpn", "--cd", f"{home}/vpn files", "--data-ciphers", "AES-256-CBC",
+          "--config", f"{home}/vpn files/corp.ovpn", "--script-security", "2",
+          "--up", "/etc/openvpn/sb-split-dns", "--verb", "4"]
+if text(f"{work}/vpn-argv").splitlines() != wanted:
+    problems.append(f"VPN   sb-vpn runs sudo with {text(f'{work}/vpn-argv').splitlines()}")
+if "server=192.0.2.1\n" not in text(f"{root}/etc/openvpn/sb-dns-filter.conf"):
+    problems.append("VPN   the filter does not ask the VPN's DNS server")
+if text(f"{work}/vpn-resolvectl").splitlines() != ["dns tun0 127.0.0.153", "domain tun0 ~corp.example", "domain"] * 2:
+    problems.append(f"VPN   the hook made these calls: {text(f'{work}/vpn-resolvectl').splitlines()}")
+if text(f"{work}/vpn-hook-alone") or "another connection claims corp.example" not in text(f"{work}/vpn-hook-claimed"):
+    problems.append("VPN   the hook does not warn about another connection with the domain, or does so without one")
+for name in ("vpn", "vpn-no-login", "vpn-none"):
+    for row in load(name):
+        if row["status"] == "failed":
+            problems.append(f"VPN   {name}: {row['task']}: {row['msg']}")
+if told("vpn") or len(told("vpn-no-login")) != 1 or ".login' is not there yet" not in told("vpn-no-login")[0]:
+    problems.append(f"VPN   a missing login led to these notes: {told('vpn')} {told('vpn-no-login')}")
+if len(told("vpn-none")) != 1 or "nowhere/corp.ovpn' is not there yet" not in told("vpn-none")[0]:
+    problems.append(f"VPN   a missing configuration led to these notes: {told('vpn-none')}")
+
 for problem in problems:
     print(problem)
 if problems:
@@ -625,5 +701,6 @@ print("ipv6: turned off in both places, and turned back on without a trace")
 if key_stage == "run":
     print("i3 key: a key that is taken is not set up and the run says so; a free key is, and no key takes it away")
 print("mail: Thunderbird became the program for mail, and a no took only that back")
+print("vpn: its files became private and were not read, and a missing one is reported")
 print("All stages passed. Scratch tree left in", work)
 PY

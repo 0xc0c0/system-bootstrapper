@@ -1,0 +1,14 @@
+#!/bin/sh
+# Managed by system-bootstrapper (openvpn module).
+#
+# Connects the VPN and stays in the foreground; Ctrl-C disconnects. Options given here
+# are passed on to OpenVPN. The .ovpn file may name its credentials by a relative path,
+# hence --cd. An `up` line in that file gives way to the one here.
+exec sudo openvpn \
+  --cd {{ openvpn_config | dirname | quote }} \
+{% if openvpn_data_ciphers | length > 0 %}
+  --data-ciphers {{ openvpn_data_ciphers | quote }} \
+{% endif %}
+  --config {{ openvpn_config | quote }} \
+  --script-security 2 --up /etc/openvpn/sb-split-dns \
+  "$@"

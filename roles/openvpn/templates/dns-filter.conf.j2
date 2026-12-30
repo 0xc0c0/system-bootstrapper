@@ -1,0 +1,14 @@
+# Managed by system-bootstrapper (openvpn module). Read by sb-vpn-dns.service.
+#
+# systemd-resolved asks this dnsmasq, and only for names in the VPN's domain. It asks
+# the VPN's DNS server and leaves out what that server merely passes on from public DNS:
+# HTTPS records and IPv6 addresses. Both lead to the public web server, not the one
+# inside the VPN.
+listen-address={{ openvpn_filter_address }}
+bind-interfaces
+no-resolv
+no-hosts
+server={{ openvpn_dns }}
+filter-AAAA
+filter-rr=HTTPS
+cache-size=0

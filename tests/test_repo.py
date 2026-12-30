@@ -34,6 +34,7 @@ COMMANDS = {"ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin
 TASK_KEYWORDS = {
     "name", "when", "become", "register", "loop", "loop_control", "notify", "vars",
     "changed_when", "failed_when", "check_mode", "environment", "no_log", "diff",
+    "until", "retries", "delay",
     "block", "rescue", "always", "tags", "listen", "delegate_to",
 }
 

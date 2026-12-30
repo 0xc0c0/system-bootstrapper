@@ -1,0 +1,10 @@
+---
+- name: Restart the filter for the VPN's DNS server
+  ansible.builtin.systemd_service:
+    name: sb-vpn-dns.service
+    state: restarted
+    daemon_reload: true
+  become: true
+  when:
+    - sb_live
+    - not (ansible_check_mode and openvpn_install is changed)

@@ -1,0 +1,5 @@
+// Managed by system-bootstrapper (openvpn module).
+// A default for every Firefox profile on this machine; about:config can still change it.
+//
+// Never ask a DNS-over-HTTPS server for the VPN's names: it knows only the public ones.
+pref("network.trr.excluded-domains", {{ openvpn_domain | to_json }});

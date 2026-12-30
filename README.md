@@ -89,6 +89,7 @@ the machine looks like it needs them.
 | `claude` | core | Claude Code, `cmm`, and cmm's maintenance timer |
 | `firefox` | optional | Firefox ESR policy that installs Bitwarden |
 | `thunderbird` | optional | Thunderbird, and mail links and saved messages that open in it |
+| `openvpn` | optional | OpenVPN whose own domain is looked up inside the VPN and nothing else is; `sb-vpn` connects |
 | `nvidia` | optional | Proprietary NVIDIA driver, `nvidia-drm.modeset=1` |
 | `kernel_params` | optional | Extra kernel parameters through GRUB (suggests `processor.max_cstate=1` on AMD Zen) |
 | `hardware_health` | optional | rasdaemon, smartmontools, lm-sensors, nvme-cli, memtest86+ |
@@ -125,6 +126,39 @@ addresses, which many do even on a machine without IPv6. That question is what h
 some networks: the answer gets lost, and every newly started program waits 5 seconds for
 it. Try `RES_OPTIONS=no-aaaa getent ahosts github.com` against the same command without
 it to see whether yours is one of them.
+
+**openvpn.** For a VPN whose internal sites also have names in public DNS. OpenVPN does
+not set up DNS on Linux, so those names keep leading to the public server, which refuses
+you (a 403 from Cloudflare, say) or makes Firefox hang. While the VPN is up, this module
+has `systemd-resolved` ask the VPN's DNS server for the names in one domain, and only for
+those. A small `dnsmasq` in between (`sb-vpn-dns.service`) drops what the VPN's DNS server
+merely passes on from public DNS for them, HTTPS records and IPv6 addresses. Firefox is
+told not to look them up over DNS over HTTPS.
+
+Copy the `.ovpn` file and the credentials file it names to the machine yourself, for
+instance with `scp`. They hold a private key and a login: `sb` makes both readable by you
+alone, leaves them where they are, and never prints them. It asks for the path of the
+`.ovpn` file, the domain, and the address of the DNS server inside the VPN; with the
+files still missing it sets up the rest and says so. Then:
+
+```sh
+sb-vpn                          # connects; Ctrl-C disconnects
+sb check -m openvpn             # while connected: is the domain looked up inside the VPN?
+resolvectl query NAME           # shows the address, and "link: tun0" for a name in the VPN
+```
+
+Connect with `sb-vpn`, not with `openvpn` itself: the DNS setup is in the options it
+passes. It also passes `--data-ciphers AES-256-CBC`, for servers that know nothing newer;
+`openvpn_data_ciphers` in the answers file changes that. When another connection has the
+same domain as its search domain, about half the lookups miss the VPN; `sb-vpn` and `sb
+check` warn about it. To undo the module, switch it off in the answers file, then:
+
+```sh
+sudo systemctl disable --now sb-vpn-dns.service
+sudo rm /etc/systemd/system/sb-vpn-dns.service /etc/openvpn/sb-* /etc/firefox-esr/sb-openvpn.js
+rm ~/.local/bin/sb-vpn
+sudo apt purge systemd-resolved && sudo systemctl restart NetworkManager
+```
 
 **thunderbird.** Only the program is set up. Mail accounts are added in Thunderbird
 itself and stay in its own profile. Signed and encrypted mail (S/MIME) is built in: a

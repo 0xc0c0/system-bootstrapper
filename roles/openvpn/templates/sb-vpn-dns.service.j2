@@ -1,0 +1,11 @@
+# Managed by system-bootstrapper (openvpn module).
+[Unit]
+Description=Filter for the VPN's DNS server
+After=network.target
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/openvpn/sb-dns-filter.conf --pid-file=
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

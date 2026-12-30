@@ -1,0 +1,22 @@
+#!/bin/sh
+# Managed by system-bootstrapper (openvpn module).
+#
+# OpenVPN runs this as root when the tunnel is up, with the tunnel's name in $dev. It
+# sends lookups for one domain to the VPN's DNS server, through the filter that
+# sb-vpn-dns.service runs; all others stay where they were. systemd-resolved forgets the
+# setting by itself when the tunnel goes away.
+#
+# When this fails, OpenVPN stops. That is on purpose: without it the names would go to
+# public DNS, which may well answer them, with the wrong addresses.
+set -e
+domain={{ openvpn_domain | quote }}
+resolvectl dns "$dev" {{ openvpn_filter_address | quote }}
+resolvectl domain "$dev" "~$domain"
+
+# With the same domain on another connection, systemd-resolved asks both DNS servers and
+# takes the first answer, so about every second lookup goes wrong.
+other=$(resolvectl domain | grep -vF "($dev)" | tr ' ' '\n' | grep -ixF -e "$domain" -e "~$domain" || true)
+if [ -n "$other" ]; then
+  echo "sb-vpn: WARNING: another connection claims $domain as well, so some lookups will" >&2
+  echo "sb-vpn: miss the VPN. 'sb check -m openvpn' says which one, and what to do." >&2
+fi
