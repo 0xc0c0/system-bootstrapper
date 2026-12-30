@@ -108,9 +108,10 @@ checks:
     only_if: virsh --connect qemu:///system dominfo {{ windows_vm_name|q }}
     show: true
     hint: >-
-      Open the VM's own screen (sb-winvm --console) to see where Windows Setup stopped. To start
-      over: virsh --connect qemu:///system destroy {{ windows_vm_name }}, then sb apply -m windows_vm,
-      which builds a VM again that is off and still empty.
+      While the VM runs, sb-winvm --console shows where Windows Setup stands. An unattended install
+      that stopped starts over like this: virsh --connect qemu:///system destroy {{ windows_vm_name }},
+      then sb apply -m windows_vm, which builds the VM again while it is off and still empty. An
+      attended install is yours to finish in the VM's window.
   - name: sb-winvm is installed
     command: test -x "$HOME/.local/bin/sb-winvm" && test -f "$HOME/.config/sb-winvm/config.json"
     hint: "Run: sb apply -m windows_vm"
@@ -143,6 +144,6 @@ message: |
   over Remote Desktop; sb-winvm --console shows the VM's own screen instead.
   Before your next login, run those as: sg libvirt -c "<command>"
   An unattended install takes ten minutes or more and reboots a few times; watch
-  it with sb-winvm --console. An attended VM is defined but not started: start
-  it, then press a key at "Press any key to boot from CD or DVD". The virtio
-  drivers are on the second CD drive.
+  it with sb-winvm --console. An attended VM is defined but not started:
+  sb-winvm --console starts it; then press a key in its window at "Press any key
+  to boot from CD or DVD". The virtio drivers are on the second CD drive.

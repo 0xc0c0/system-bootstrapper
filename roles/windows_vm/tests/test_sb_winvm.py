@@ -34,7 +34,9 @@ case "$1" in
   domstate) cat "$SB_FAKE/state" ;;
   start|resume|dompmwakeup) echo running > "$SB_FAKE/state" ;;
   shutdown) echo "Domain is being shutdown" ;;
-  domblklist) printf ' Type   Device   Target   Source\n----\n file   cdrom    sda      /images/windows.iso\n file   disk     vda      /images/win11.qcow2\n' ;;
+  domblklist)
+    printf ' Type   Device   Target   Source\n----\n file   cdrom    sda      /images/windows.iso\n file   disk     vda      /images/win11.qcow2\n'
+    if [ -e "$SB_FAKE/answer-disc" ]; then printf ' file   cdrom    sdc      /images/sb-win11-unattend.iso\n'; fi ;;
   domblkinfo) printf 'Capacity:       137438953472\nAllocation:     %s\nPhysical:       0\n' "$(cat "$SB_FAKE/allocation" 2>/dev/null || echo 11811160064)" ;;
   domifaddr)
     case "$4" in
@@ -238,6 +240,32 @@ class Launcher(unittest.TestCase):
         self.replaced_by = None
         self.assertEqual(self.run_launcher(), 0)
         self.assertIsNone(self.replaced_by)
+        self.assertTrue(self.options())
+
+    def test_an_unattended_install_that_never_finished_is_not_started(self):
+        (self.scratch / "allocation").write_text("196608\n")
+        (self.scratch / "answer-disc").write_text("")
+        (self.scratch / "state").write_text("shut off\n")
+        for argv in ((), ("--console",)):
+            with self.subTest(argv=argv):
+                self.said.clear()
+                self.assertEqual(self.run_launcher(*argv), 4)
+                self.assertNotIn("start win11\n", self.read("virsh.log"))
+                self.assertIsNone(self.replaced_by)
+                self.assertEqual(self.said, ["Windows is not installed on win11: its unattended install did not "
+                                             "finish. To start it over, run: sb apply -m windows_vm"])
+        # While it runs, its own screen shows how far Windows Setup got.
+        self.said.clear()
+        (self.scratch / "state").write_text("running\n")
+        self.run_launcher()
+        self.assertEqual(self.replaced_by[0], "virt-viewer")
+        self.assertEqual(self.said, ["Windows is not installed on win11 yet. Opening the VM's own screen."])
+        # With Windows on the disk, the answer disc that is still in the drive means nothing.
+        (self.scratch / "allocation").write_text("11811160064\n")
+        (self.scratch / "state").write_text("shut off\n")
+        self.replaced_by = None
+        self.assertEqual(self.run_launcher(), 0)
+        self.assertIn("start win11\n", self.read("virsh.log"))
         self.assertTrue(self.options())
 
     def test_console_mode_and_a_vm_without_remote_desktop(self):

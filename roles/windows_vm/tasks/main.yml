@@ -24,6 +24,19 @@
     - sb_live
     - (windows_vm_dom.rc | default(1)) == 0
 
+# The drives tell how the VM was built: only an unattended install has an answer disc.
+- name: List the drives of the existing VM
+  ansible.builtin.command:
+    argv: [virsh, --connect, "{{ windows_vm_connect }}", domblklist, "{{ windows_vm_name }}"]
+  become: true
+  register: windows_vm_drives
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - sb_live
+    - (windows_vm_dom.rc | default(1)) == 0
+
 # A Windows install that never got going leaves a disk image that is still almost empty.
 - name: Measure what the existing VM's disk holds
   ansible.builtin.command:
@@ -76,6 +89,7 @@
   ansible.builtin.set_fact:
     windows_vm_exists: "{{ sb_live and (windows_vm_dom.rc | default(1)) == 0 }}"
     windows_vm_shut_off: "{{ (windows_vm_state.stdout | default('')) | trim == 'shut off' }}"
+    windows_vm_has_answer_disc: "{{ windows_vm_unattend_iso in (windows_vm_drives.stdout | default('')) }}"
     windows_vm_disk_used: >-
       {{ ((windows_vm_disk_info.stdout | from_json)['actual-size'] | int)
          if (windows_vm_disk_info.rc | default(1)) == 0 else -1 }}
@@ -87,21 +101,30 @@
       {{ not (sb_live and ansible_check_mode)
          or ((windows_vm_images_dir.stat | default({})).exists | default(false)) }}
 
-# An unattended install that failed leaves a VM behind which "exists" but holds no
-# Windows. While it runs it is left alone; once it is off, it is built again. That
-# only ever happens to a VM this module defined, and whose disk is still empty.
+# A VM this module defined, and whose disk is still empty, never held Windows.
 - name: Work out whether Windows was ever installed
   ansible.builtin.set_fact:
     windows_vm_never_installed: >-
-      {{ windows_vm_exists and windows_vm_unattended
+      {{ windows_vm_exists
          and ((windows_vm_saved_definition.stat | default({})).exists | default(false))
          and (windows_vm_disk_used | int) >= 0
          and (windows_vm_disk_used | int) < (windows_vm_empty_disk_mib | int) * 1048576 }}
 
+# Such a VM "exists", and still it is not what is wanted when an unattended install is
+# asked for, which then starts over, or when it carries the answer disc of an unattended
+# install and an attended one is asked for: Windows Setup follows that disc as soon as
+# it finds it. An attended VM without the disc is as it should be, however long its
+# owner takes to install Windows. While the VM runs it is left alone; once it is off,
+# it is built again.
+- name: Work out whether the VM has to be built again
+  ansible.builtin.set_fact:
+    windows_vm_stale: >-
+      {{ windows_vm_never_installed and (windows_vm_unattended or windows_vm_has_answer_disc) }}
+
 - name: Work out what is left to do
   ansible.builtin.set_fact:
-    windows_vm_rebuild: "{{ windows_vm_never_installed and windows_vm_shut_off }}"
-    windows_vm_build: "{{ not windows_vm_exists or (windows_vm_never_installed and windows_vm_shut_off) }}"
+    windows_vm_rebuild: "{{ windows_vm_stale and windows_vm_shut_off }}"
+    windows_vm_build: "{{ not windows_vm_exists or (windows_vm_stale and windows_vm_shut_off) }}"
 
 - name: Explain that the Windows ISO is missing
   ansible.builtin.debug:
@@ -126,19 +149,15 @@
 - name: Explain that the running VM holds no Windows
   ansible.builtin.debug:
     msg: >-
-      VM {{ windows_vm_name }} is running, but nothing is installed on its disk. If
-      Windows Setup is not getting anywhere in its window, switch the VM off
-      (virsh --connect {{ windows_vm_connect }} destroy {{ windows_vm_name }}) and run
-      sb apply -m windows_vm again: a VM that is off and still empty is built afresh.
+      {{ windows_vm_note_running_unattended if windows_vm_unattended else windows_vm_note_running_attended }}
   when:
-    - windows_vm_never_installed
+    - windows_vm_stale
     - not windows_vm_shut_off
 
 - name: Explain that the VM is built again
   ansible.builtin.debug:
     msg: >-
-      VM {{ windows_vm_name }} exists, but it is off and nothing was ever installed on
-      its disk, so it is built again and the unattended install starts over.
+      {{ windows_vm_note_rebuild_unattended if windows_vm_unattended else windows_vm_note_rebuild_attended }}
   when:
     - windows_vm_rebuild
     - windows_vm_have_iso
@@ -208,6 +227,24 @@
       when:
         - windows_vm_unattended
         - not (ansible_check_mode and windows_vm_dir is changed)
+
+    # An attended install has no use for the answers of an unattended one that was
+    # given up, and they hold the first password.
+    - name: Remove the answer file of an earlier unattended install
+      ansible.builtin.file:
+        path: "{{ sb_root }}{{ windows_vm_work_dir }}/autounattend.xml"
+        state: absent
+      become: true
+      when: not windows_vm_unattended
+
+    - name: Remove the answer ISO of an earlier unattended install
+      ansible.builtin.file:
+        path: "{{ windows_vm_unattend_iso }}"
+        state: absent
+      become: true
+      when:
+        - sb_live
+        - not windows_vm_unattended
 
     - name: Install the ISO authoring tool
       ansible.builtin.apt:

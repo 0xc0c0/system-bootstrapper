@@ -14,6 +14,8 @@
 #      next run must build the VM and stop pressing Enter as soon as the DVD boots.
 #      A VM that runs is left alone; one that is off and still empty is built again,
 #      but only if this module defined it; one that holds Windows is never touched.
+#      Asking for an attended install then builds the empty VM again without its
+#      answer disc, once, and asking for an unattended one brings the disc back.
 #   7. Answering no to "Turn IPv6 off" after a yes must undo it, and only once.
 #   8. Where i3 is installed: an i3 key for the Windows VM that the user's config binds
 #      already, here in a file it includes, must not be set up, on a second run either.
@@ -89,6 +91,7 @@ vm_build = {
 json.dump(vm_build, open(f"{work}/vars-vm-build.json", "w"))
 json.dump({**vm_build, "windows_vm_user": "someone@example.org"}, open(f"{work}/vars-vm-badname.json", "w"))
 json.dump({**vm_build, "windows_vm_disk_gb": 2}, open(f"{work}/vars-vm-rebuild.json", "w"))
+json.dump({**vm_build, "windows_vm_install": "attended"}, open(f"{work}/vars-vm-attended.json", "w"))
 PY
 
 # Every per-user location is pointed into the scratch home, so nothing that honours
@@ -204,6 +207,19 @@ if command -v xorriso >/dev/null && command -v qemu-img >/dev/null; then
   build vm-3 vars-vm-rebuild.json
   mv "$work/windows.iso.aside" "$work/windows.iso"
   qemu-img info --output=json "$work/vm-build/images/win11.qcow2" > "$work/vm-build/disk-after-rebuild.json"
+  # An attended install is wanted after all. While the VM runs, with its answer disc,
+  # the user is told; once it is off, it is built again without the disc and not started.
+  build vm-attended-running vars-vm-attended.json
+  rm "$state/running"
+  build vm-attended-1 vars-vm-attended.json
+  cp "$state/disks" "$work/vm-build/disks-attended"
+  [ -e "$state/running" ] && touch "$work/vm-build/attended-started"
+  ls "$work/vm-build/images" "$work/vm-build/work" > "$work/vm-build/files-attended"
+  # Asked for again, nothing happens: an attended VM waits for its owner.
+  build vm-attended-2 vars-vm-attended.json
+  # An unattended install after all: built again with the disc, and started.
+  build vm-unattended-again
+  cp "$state/disks" "$work/vm-build/disks-unattended-again"
   # Windows is on the disk and the VM is off: nothing to do, ever again.
   qemu-io -f qcow2 -c "write 0 2M" "$work/vm-build/images/win11.qcow2" >/dev/null
   rm "$state/running"
@@ -448,7 +464,8 @@ if build_stage == "run":
     if os.path.exists(f"{build}/left-behind-noboot"):
         problems.append("VM BUILD   the VM that did not boot from the DVD was left behind")
 
-    for name in ("vm-1", "vm-2", "vm-foreign", "vm-3", "vm-4"):
+    for name in ("vm-1", "vm-2", "vm-foreign", "vm-3", "vm-attended-running", "vm-attended-1",
+                 "vm-attended-2", "vm-unattended-again", "vm-4"):
         for task, message in failures(name):
             problems.append(f"VM BUILD   {name}: {task}: {message}")
 
@@ -463,26 +480,65 @@ if build_stage == "run":
             problems.append(f"VM BUILD   {name} can be read by others")
 
     # While it runs with an empty disk, the VM is left alone and the user is told.
-    expect("vm-2", ["dominfo", "domstate"], "a second run during the install")
+    looks = ["dominfo", "domstate", "domblklist"]
+    expect("vm-2", looks, "a second run during the install")
     if notes("vm-2") != ["Explain that the running VM holds no Windows"]:
         problems.append(f"VM BUILD   a running, empty VM led to these notes: {notes('vm-2')}")
 
     # Off and empty, but not defined by this module: not touched.
-    expect("vm-foreign", ["dominfo", "domstate"], "an empty VM that this module did not define")
+    expect("vm-foreign", looks, "an empty VM that this module did not define")
     again = [row["task"] for row in load("vm-foreign") if row["status"] == "changed"]
     if again or notes("vm-foreign"):
         problems.append(f"VM BUILD   a VM this module did not define was touched: {again} {notes('vm-foreign')}")
 
     # Off and still empty: built again, the old definition going first, with a new disk.
-    expect("vm-3", ["dominfo", "domstate", "undefine"] + built, "the rebuild of a VM that was never installed")
+    expect("vm-3", looks + ["undefine"] + built, "the rebuild of a VM that was never installed")
     if notes("vm-3") != ["Explain that the VM is built again"]:
         problems.append(f"VM BUILD   the rebuild led to these notes: {notes('vm-3')}")
     with open(f"{build}/disk-after-rebuild.json") as handle:
         if json.load(handle)["virtual-size"] != 2 * 1024 ** 3:
             problems.append("VM BUILD   the VM that was built again kept its old disk")
 
+    # An attended install is asked for, and the empty VM carries an answer disc. While it
+    # runs the user is told what that disc means; once it is off it is built again
+    # without the disc, its answers are removed, and it is left for its owner to start.
+    def said(name):
+        return " ".join(row["msg"] for row in load(name) if row["status"] == "ok" and row["action"].endswith("debug"))
+
+    expect("vm-attended-running", looks, "asking for an attended install while the VM runs")
+    if (notes("vm-attended-running") != ["Explain that the running VM holds no Windows"]
+            or "answer disc of an unattended install" not in said("vm-attended-running")):
+        problems.append(f"VM BUILD   a running VM with an answer disc led to: {said('vm-attended-running')!r}")
+    expect("vm-attended-1", looks + ["undefine", "virt-install", "define"],
+           "the rebuild for an attended install")
+    if (notes("vm-attended-1") != ["Explain that the VM is built again"]
+            or "without the answer disc" not in said("vm-attended-1")):
+        problems.append(f"VM BUILD   the rebuild for an attended install led to: {said('vm-attended-1')!r}")
+    with open(f"{build}/disks-attended") as handle:
+        drives = handle.read()
+    if "unattend" in drives or "sb-win11-windows.iso" not in drives:
+        problems.append(f"VM BUILD   the attended VM got these drives: {drives.split()}")
+    if os.path.exists(f"{build}/attended-started"):
+        problems.append("VM BUILD   the attended VM was started")
+    with open(f"{build}/files-attended") as handle:
+        left = [name for name in handle.read().split() if name in ("sb-win11-unattend.iso", "autounattend.xml")]
+    if left:
+        problems.append(f"VM BUILD   the attended build left the answers of the unattended one: {left}")
+
+    # Asked for again, the attended VM is as it should be.
+    expect("vm-attended-2", looks, "a second run for an attended install")
+    again = [row["task"] for row in load("vm-attended-2") if row["status"] == "changed"]
+    if again or notes("vm-attended-2"):
+        problems.append(f"VM BUILD   an attended VM was touched again: {again} {notes('vm-attended-2')}")
+
+    # And back: an unattended install builds the empty VM again, with its answer disc.
+    expect("vm-unattended-again", looks + ["undefine"] + built, "the rebuild for an unattended install")
+    with open(f"{build}/disks-unattended-again") as handle:
+        if "sb-win11-unattend.iso" not in handle.read():
+            problems.append("VM BUILD   the VM built again for an unattended install has no answer disc")
+
     # Windows is installed: nothing is touched, whether the VM runs or not.
-    expect("vm-4", ["dominfo", "domstate"], "a run after Windows was installed")
+    expect("vm-4", looks, "a run after Windows was installed")
     again = [row["task"] for row in load("vm-4") if row["status"] == "changed"]
     if again or notes("vm-4") or not os.path.exists(f"{build}/state/defined"):
         problems.append(f"VM BUILD   an installed VM was touched: {again} {notes('vm-4')}")
@@ -562,6 +618,7 @@ if vm_stage == "run":
 if build_stage == "run":
     print("windows vm: a wrong account name and failed starts are reported and leave nothing behind, "
           "Enter stops once the DVD boots,\n            an empty VM of sb's own that is off is built again, "
+          "also for the other way of installing,\n            "
           "any other is left alone (stand-in libvirt)")
 print("ipv6: turned off in both places, and turned back on without a trace")
 if key_stage == "run":

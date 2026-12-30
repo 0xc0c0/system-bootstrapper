@@ -19,6 +19,27 @@ windows_vm_i3_binding: "bindsym {{ windows_vm_i3_key }} exec --no-startup-id ~/.
 windows_vm_i3_verdict: "{{ windows_vm_i3_probe.stdout | default('') | trim }}"
 windows_vm_i3_wanted: "{{ windows_vm_i3_verdict in ['bound', 'free', 'unknown'] }}"
 
+# What a run says about a VM that holds no Windows and is not what is wanted now.
+windows_vm_note_switch_off: "virsh --connect {{ windows_vm_connect }} destroy {{ windows_vm_name }}"
+windows_vm_note_running_unattended: >-
+  VM {{ windows_vm_name }} is running, but nothing is installed on its disk. If
+  Windows Setup is not getting anywhere in its window, switch the VM off
+  ({{ windows_vm_note_switch_off }}) and run sb apply -m windows_vm again: a VM that is
+  off and still empty is built afresh.
+windows_vm_note_running_attended: >-
+  VM {{ windows_vm_name }} is running with nothing installed on its disk, and it still
+  has the answer disc of an unattended install, which Windows Setup follows as soon as
+  it finds it. For the attended install you asked for, switch the VM off
+  ({{ windows_vm_note_switch_off }}) and run sb apply -m windows_vm again: the VM is
+  then built afresh, without that disc.
+windows_vm_note_rebuild_unattended: >-
+  VM {{ windows_vm_name }} exists, but it is off and nothing was ever installed on
+  its disk, so it is built again and the unattended install starts over.
+windows_vm_note_rebuild_attended: >-
+  VM {{ windows_vm_name }} exists, but it is off, nothing was ever installed on its
+  disk, and it was built for an unattended install. It is built again without the
+  answer disc of that install: start it and install Windows yourself.
+
 # Microsoft's generic installation keys. They select the edition during Setup and do
 # not activate Windows.
 windows_vm_generic_keys:

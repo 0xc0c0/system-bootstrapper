@@ -155,9 +155,12 @@ prompt, so it is not automated; `sb check` tells you when it is the problem.
 
 **windows_vm.** Download the Windows 11 ISO yourself first; Microsoft offers no
 scriptable download. The VM is created once and never modified after that, with one
-exception: a VM whose unattended install never got anywhere. Once it is switched off
+exception: a VM on which Windows was never installed. Once it is switched off
 (`virsh --connect qemu:///system destroy NAME`) and its disk is still empty, the next
-`sb apply` builds it again, and `sb check` tells whether Windows is on the disk. The
+`sb apply` builds it again if you asked for an unattended install, which then starts
+over. It does the same if you asked for an attended install and the VM still has the
+answer disc of an unattended one, because Windows Setup follows that disc as soon as
+it finds it. `sb check` tells whether Windows is on the disk. The
 unattended install uses a generic installation key to select the edition, which does
 not activate Windows, and creates a local account: a name of up to 20 characters, not
 an e-mail address. A Microsoft, work or school account can be added in Windows later.
@@ -182,7 +185,9 @@ already is not set up, and `sb` says so.
 
 `sb-winvm --console` opens the VM's own screen instead. `sb-winvm` does that by itself
 while Windows is not installed, and after two minutes without an answer from Remote
-Desktop. There is none during the install, none on Windows 11 Home, and none after an
+Desktop. A VM that is off, and whose unattended install never finished, it does not
+start at all: it tells you to run `sb apply -m windows_vm`, which starts that install
+over. There is none during the install, none on Windows 11 Home, and none after an
 attended install until you switch it on in Windows (Settings, System, Remote Desktop).
 The unattended install switches it on.
 
