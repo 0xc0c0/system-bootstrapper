@@ -405,6 +405,19 @@ class Helpers(unittest.TestCase):
             with mock.patch.dict(os.environ, {"SB_CONFIG_DIR": "/trial"}):
                 self.assertEqual(log_path(dry=False), Path("/trial/apply.log"))
 
+    def test_the_only_ovpn_file_in_the_home_directory_is_offered(self):
+        openvpn = next(m for m in discover(REPO) if m.name == "openvpn")
+        config = next(q for q in openvpn.questions if q.var == "openvpn_config")
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            self.assertIn(config.initial(), (None, ""))
+            folder = Path(home) / "my vpn"
+            folder.mkdir()
+            (folder / "one.ovpn").touch()
+            self.assertEqual(config.initial(), str(folder / "one.ovpn"))
+            self.assertTrue(openvpn.detected())
+            (folder / "two.ovpn").touch()                        # which one is for the user to say
+            self.assertIn(config.initial(), (None, ""))
+
     def test_missing_required_answer_stops_a_quiet_run(self):
         modules = resolve(discover(REPO), ["git"])
         with tempfile.TemporaryDirectory() as scratch:

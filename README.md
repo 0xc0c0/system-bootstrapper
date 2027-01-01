@@ -140,12 +140,24 @@ Copy the `.ovpn` file and the credentials file it names to the machine yourself,
 instance with `scp`. They hold a private key and a login: `sb` makes both readable by you
 alone, leaves them where they are, and never prints them. It asks for the path of the
 `.ovpn` file, the domain, and the address of the DNS server inside the VPN; with the
-files still missing it sets up the rest and says so. Then:
+files still missing it sets up the rest and says so. Have the domain and the address at
+hand: they are private, so this repository does not know them. An `.ovpn` file up to two
+folders deep in your home directory preselects the module and, when it is the only one,
+fills in its path.
+
+`sb` lists the steps for the first connection at the end of every run:
 
 ```sh
 sb-vpn                          # connects; Ctrl-C disconnects
 sb check -m openvpn             # while connected: is the domain looked up inside the VPN?
 resolvectl query NAME           # shows the address, and "link: tun0" for a name in the VPN
+```
+
+Then open a site in the domain in Firefox and sign in to it. Before your next login the
+command is `~/.local/bin/sb-vpn`. To try only this module on a throwaway Debian 13 machine:
+
+```sh
+bash -c "$(wget -qO- https://raw.githubusercontent.com/0xc0c0/system-bootstrapper/main/bootstrap.sh)" bootstrap apply -m openvpn
 ```
 
 Connect with `sb-vpn`, not with `openvpn` itself: the DNS setup is in the options it

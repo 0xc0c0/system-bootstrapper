@@ -3,13 +3,16 @@ description: OpenVPN, with lookups for the VPN's domain going to the VPN's DNS s
 kind: optional
 order: 100
 detect:
-  command: command -v openvpn
-  reason: OpenVPN is installed
+  command: command -v openvpn || find ~ -maxdepth 3 -name '*.ovpn' 2>/dev/null | grep -q .
+  reason: OpenVPN or an .ovpn file is here
 questions:
   - var: openvpn_config
     prompt: Path of the VPN's .ovpn file
     type: path
     required: true
+    default_cmd: |
+      found=$(find ~ -maxdepth 3 -name '*.ovpn' 2>/dev/null)
+      [ "$(printf '%s\n' "$found" | wc -l)" = 1 ] && printf '%s\n' "$found"
     help: "Copy it here yourself, with the credentials file it names. It can still be missing: sb then says so and sets up the rest."
   - var: openvpn_domain
     prompt: Domain whose names only the VPN's DNS server knows (such as corp.example)
@@ -59,4 +62,11 @@ checks:
     only_if: pgrep -x openvpn
     hint: Connect with sb-vpn. OpenVPN started in another way may not set up DNS.
 message: |
-  OpenVPN: `sb-vpn` connects and stays in its terminal; Ctrl-C there disconnects.
+  OpenVPN, to try it the first time:
+  1. The .ovpn file and the credentials file it names have to be here. The checks above
+     say when one is missing: copy it into the folder of {{ openvpn_config }}
+     and run, in this repository: ./sb apply -m openvpn
+  2. Connect: sb-vpn (before your next login: ~/.local/bin/sb-vpn). It stays in its
+     terminal; Ctrl-C there disconnects. OpenVPN started in another way has no DNS.
+  3. While it is connected, in a second terminal: ./sb check -m openvpn
+  4. Open a site in {{ openvpn_domain }} in Firefox and sign in to it.
