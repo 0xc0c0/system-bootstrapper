@@ -10,6 +10,7 @@ base_packages:
   - ca-certificates
   - curl
   - git
+  - glow   # shows Markdown files, rendered, in the terminal
   - gnupg
   - htop
   - jq

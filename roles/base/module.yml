@@ -27,10 +27,11 @@ checks:
     hint: "Run: sb apply -m base"
   - name: Everyday tools are installed
     command: |
-      for p in git curl wget vim rsync tmux htop jq build-essential; do
+      for p in git curl wget vim rsync tmux htop jq glow build-essential; do
         dpkg -s "$p" >/dev/null 2>&1 || { echo "missing: $p"; exit 1; }
       done
     show: true
+    hint: "Run: sb apply -m base"
   - name: Running the newest installed kernel
     command: |
       newest=$(ls /boot/vmlinuz-* | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1)
