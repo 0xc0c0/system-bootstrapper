@@ -6,6 +6,11 @@ windows_vm_disk: "{{ windows_vm_images }}/{{ windows_vm_name }}.qcow2"
 windows_vm_iso_dest: "{{ windows_vm_images }}/sb-{{ windows_vm_name }}-windows.iso"
 windows_vm_virtio_iso: "{{ windows_vm_images }}/virtio-win.iso"
 windows_vm_unattend_iso: "{{ windows_vm_images }}/sb-{{ windows_vm_name }}-unattend.iso"
+# The discs that Windows is installed from, and that it needs no more afterwards.
+windows_vm_install_discs:
+  - "{{ windows_vm_iso_dest }}"
+  - "{{ windows_vm_virtio_iso }}"
+  - "{{ windows_vm_unattend_iso }}"
 windows_vm_unattended: "{{ windows_vm_install == 'unattended' }}"
 
 # Remote Desktop needs Windows 11 Pro or better; Home cannot be reached that way.

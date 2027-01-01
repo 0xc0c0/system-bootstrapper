@@ -24,7 +24,8 @@
     - sb_live
     - (windows_vm_dom.rc | default(1)) == 0
 
-# The drives tell how the VM was built: only an unattended install has an answer disc.
+# The drives tell how the VM was built, because only an unattended install has an answer
+# disc, and which of the install discs are still in.
 - name: List the drives of the existing VM
   ansible.builtin.command:
     argv: [virsh, --connect, "{{ windows_vm_connect }}", domblklist, "{{ windows_vm_name }}"]
@@ -90,6 +91,11 @@
     windows_vm_exists: "{{ sb_live and (windows_vm_dom.rc | default(1)) == 0 }}"
     windows_vm_shut_off: "{{ (windows_vm_state.stdout | default('')) | trim == 'shut off' }}"
     windows_vm_has_answer_disc: "{{ windows_vm_unattend_iso in (windows_vm_drives.stdout | default('')) }}"
+    # The drives that hold an install disc, such as sda. Each line names a drive and its file.
+    windows_vm_full_drives: >-
+      {{ windows_vm_drives.stdout | default('')
+         | regex_findall('^ *([^ ]+) +(?:' ~ (windows_vm_install_discs | map('regex_escape') | join('|')) ~ ') *$',
+                         multiline=True) }}
     windows_vm_disk_used: >-
       {{ ((windows_vm_disk_info.stdout | from_json)['actual-size'] | int)
          if (windows_vm_disk_info.rc | default(1)) == 0 else -1 }}
@@ -163,8 +169,8 @@
     - windows_vm_have_iso
     - windows_vm_can_preview
 
-# Everything below happens once. A VM that holds an installed Windows, or that is
-# running, is never touched again.
+# The build happens once. A VM that holds an installed Windows, or that is running, is
+# never touched again, except that the install discs are ejected (at the end).
 - name: Build the Windows VM
   when:
     - windows_vm_build
@@ -418,3 +424,13 @@
             msg: >-
               The Windows install did not start. The VM was taken back; fix the error above
               and run sb apply again.
+
+- name: Take out the install discs
+  ansible.builtin.import_tasks: discs.yml
+  when:
+    - windows_vm_exists
+    - (windows_vm_saved_definition.stat | default({})).exists | default(false)
+    - not windows_vm_never_installed
+    - not windows_vm_build
+    - not windows_vm_shut_off
+    - windows_vm_full_drives | length > 0

@@ -204,30 +204,28 @@ machine owner key before it will load. That enrollment needs you at the firmware
 prompt, so it is not automated; `sb check` tells you when it is the problem.
 
 **windows_vm.** Download the Windows 11 ISO yourself first; Microsoft offers no
-scriptable download. The VM is created once and never modified after that, with one
-exception: a VM on which Windows was never installed. Once it is switched off
-(`virsh --connect qemu:///system destroy NAME`) and its disk is still empty, the next
-`sb apply` builds it again if you asked for an unattended install, which then starts
-over. It does the same if you asked for an attended install and the VM still has the
-answer disc of an unattended one, because Windows Setup follows that disc as soon as
-it finds it. `sb check` tells whether Windows is on the disk. The
-unattended install uses a generic installation key to select the edition, which does
+scriptable download. The VM is created once and never modified after that, with two
+exceptions. The first is a VM on which Windows was never installed. Once it is switched
+off (`virsh --connect qemu:///system destroy NAME`) and its disk is still empty, the
+next `sb apply` builds it again if you asked for an unattended install, which then
+starts over. It does the same if you asked for an attended install and the VM still has
+the answer disc of an unattended one, because Windows Setup follows that disc as soon
+as it finds it. `sb check` tells whether Windows is on the disk.
+
+The second exception is the discs that Windows was installed from: the Windows DVD, the
+driver CD, and the answer disc, which holds the first password. Once Windows is
+installed, the next `sb apply` ejects them, as long as the VM is running and the guest
+agent in Windows answers. The unattended install brings that agent along. After an
+attended one, run `virtio-win-guest-tools.exe` from the driver CD; it also installs the
+remaining drivers. A disc that you put in yourself stays in.
+
+The unattended install uses a generic installation key to select the edition, which does
 not activate Windows, and creates a local account: a name of up to 20 characters, not
 an e-mail address. A Microsoft, work or school account can be added in Windows later.
 If Setup cannot see the disk, set `windows_vm_disk_bus: sata` in your answers file,
 switch the VM off, and apply again. A VM started by hand before Windows is installed
 needs a key pressed in its window at "Press any key to boot from CD or DVD", within
 five seconds; `sb` does that itself.
-
-When Windows is running, eject the install discs. Do it on the host, because Windows
-answers with an error when it is asked to eject them in a Remote Desktop session:
-
-```sh
-vm=NAME
-for drive in $(virsh -c qemu:///system domblklist --details "$vm" | awk '$2 == "cdrom" && $4 != "-" {print $3}'); do
-  virsh -c qemu:///system change-media "$vm" "$drive" --eject --live --config
-done
-```
 
 `sb-winvm` opens the VM. It starts it when it is off, waits for Windows, and opens it
 over Remote Desktop (FreeRDP 3) in a window that tiles like any other: Windows follows
@@ -244,11 +242,11 @@ already is not set up, and `sb` says so.
 
 `sb-winvm --console` opens the VM's own screen instead. `sb-winvm` does that by itself
 while Windows is not installed, and after two minutes without an answer from Remote
-Desktop. A VM that is off, and whose unattended install never finished, it does not
-start at all: it tells you to run `sb apply -m windows_vm`, which starts that install
-over. There is none during the install, none on Windows 11 Home, and none after an
+Desktop. There is none during the install, none on Windows 11 Home, and none after an
 attended install until you switch it on in Windows (Settings, System, Remote Desktop).
-The unattended install switches it on.
+The unattended install switches it on. A VM that is off, and whose unattended install
+never finished, `sb-winvm` does not start at all: it tells you to run
+`sb apply -m windows_vm`, which starts that install over.
 
 `sb-winvm` signs in with the account and password from the answers file. They are
 written to `~/.config/sb-winvm/config.json`, which only you can read, and reach

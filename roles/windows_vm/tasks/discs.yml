@@ -1,0 +1,42 @@
+---
+# An installed Windows needs none of the discs it came from, and the answer disc holds
+# its first password. They are ejected from here, because Windows answers with an error
+# when it is asked to do that in a Remote Desktop session, and because only from here is
+# it for good: the VM's saved definition would put them back at the next start.
+#
+# Until the first logon is over they are still needed: it installs the guest agent and
+# the other tools from the driver CD. So they stay until that agent answers.
+- name: Ask whether Windows is up
+  ansible.builtin.command:
+    argv: [virsh, --connect, "{{ windows_vm_connect }}", guestinfo, "{{ windows_vm_name }}", --os]
+  become: true
+  register: windows_vm_guest
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: sb_live
+
+- name: Explain that the install discs are ejected
+  ansible.builtin.debug:
+    msg: >-
+      Windows is installed on VM {{ windows_vm_name }} and running, so the discs it was
+      installed from are ejected.
+  when: (windows_vm_guest.rc | default(1)) == 0
+
+- name: Eject the install discs
+  ansible.builtin.command:
+    argv:
+      - virsh
+      - --connect
+      - "{{ windows_vm_connect }}"
+      - change-media
+      - "{{ windows_vm_name }}"
+      - "{{ item }}"
+      - --eject
+      - --live
+      - --config
+  become: true
+  loop: "{{ windows_vm_full_drives }}"
+  when:
+    - sb_live
+    - (windows_vm_guest.rc | default(1)) == 0

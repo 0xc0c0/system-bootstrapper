@@ -13,9 +13,11 @@
 #      nothing behind, and so must an account name that Windows would refuse. The
 #      next run must build the VM and stop pressing Enter as soon as the DVD boots.
 #      A VM that runs is left alone; one that is off and still empty is built again,
-#      but only if this module defined it; one that holds Windows is never touched.
+#      but only if this module defined it; one that holds Windows is never built again.
 #      Asking for an attended install then builds the empty VM again without its
 #      answer disc, once, and asking for an unattended one brings the disc back.
+#      The install discs are ejected once Windows' guest agent answers, not before,
+#      and never from a VM that this module did not define; other discs stay in.
 #   7. Answering no to "Turn IPv6 off" after a yes must undo it, and only once.
 #   8. Where i3 is installed: an i3 key for the Windows VM that the user's config binds
 #      already, here in a file it includes, must not be set up, on a second run either.
@@ -248,10 +250,25 @@ if command -v xorriso >/dev/null && command -v qemu-img >/dev/null; then
   # An unattended install after all: built again with the disc, and started.
   build vm-unattended-again
   cp "$state/disks" "$work/vm-build/disks-unattended-again"
-  # Windows is on the disk and the VM is off: nothing to do, ever again.
+  # Windows is on the disk. While the VM is off, and while Windows is still at its first
+  # logon, which needs the driver CD, the discs stay in.
   qemu-io -f qcow2 -c "write 0 2M" "$work/vm-build/images/win11.qcow2" >/dev/null
   rm "$state/running"
   build vm-4
+  touch "$state/running"
+  build vm-5
+  # Windows answers. Another disc is in a drive too, and the VM first counts as someone
+  # else's, then as this module's own. A run after that has nothing left to do.
+  touch "$state/agent"
+  echo " sdd      $work/vm-build/images/office.iso" >> "$state/disks"
+  cp "$state/disks" "$work/vm-build/disks-before-eject"
+  mv "$work/vm-build/work/domain.xml" "$work/vm-build/domain.xml.aside"
+  build vm-eject-foreign
+  cp "$state/disks" "$work/vm-build/disks-foreign"
+  mv "$work/vm-build/domain.xml.aside" "$work/vm-build/work/domain.xml"
+  build vm-eject
+  cp "$state/disks" "$work/vm-build/disks-after-eject"
+  build vm-6
 else
   echo "== 6. skipped: xorriso or qemu-img is not installed"
 fi
@@ -530,7 +547,8 @@ if build_stage == "run":
         problems.append("VM BUILD   the VM that did not boot from the DVD was left behind")
 
     for name in ("vm-1", "vm-2", "vm-foreign", "vm-3", "vm-attended-running", "vm-attended-1",
-                 "vm-attended-2", "vm-unattended-again", "vm-4"):
+                 "vm-attended-2", "vm-unattended-again", "vm-4", "vm-5", "vm-eject-foreign",
+                 "vm-eject", "vm-6"):
         for task, message in failures(name):
             problems.append(f"VM BUILD   {name}: {task}: {message}")
 
@@ -602,11 +620,33 @@ if build_stage == "run":
         if "sb-win11-unattend.iso" not in handle.read():
             problems.append("VM BUILD   the VM built again for an unattended install has no answer disc")
 
-    # Windows is installed: nothing is touched, whether the VM runs or not.
-    expect("vm-4", looks, "a run after Windows was installed")
-    again = [row["task"] for row in load("vm-4") if row["status"] == "changed"]
-    if again or notes("vm-4") or not os.path.exists(f"{build}/state/defined"):
-        problems.append(f"VM BUILD   an installed VM was touched: {again} {notes('vm-4')}")
+    # Windows is installed: nothing is touched while the VM is off or Windows is not up
+    # yet, and nothing of a VM that this module did not define.
+    def drive_table(name):
+        with open(f"{build}/{name}") as handle:
+            return [tuple(line.split()) for line in handle]
+
+    for name, wanted, what in (("vm-4", looks, "a run after Windows was installed"),
+                               ("vm-5", looks + ["guestinfo"], "a run during the first logon"),
+                               ("vm-eject-foreign", looks, "an installed VM that this module did not define"),
+                               ("vm-6", looks, "a run after the discs were ejected")):
+        expect(name, wanted, what)
+        again = [row["task"] for row in load(name) if row["status"] == "changed"]
+        if again or notes(name):
+            problems.append(f"VM BUILD   {what} changed or said something: {again} {notes(name)}")
+    if drive_table("disks-foreign") != drive_table("disks-before-eject"):
+        problems.append("VM BUILD   the discs of a VM that this module did not define were ejected")
+
+    # Windows is up: its three install discs go, the disk and the other disc stay.
+    expect("vm-eject", looks + ["guestinfo"] + ["change-media"] * 3, "ejecting the install discs")
+    changed = [row["task"] for row in load("vm-eject") if row["status"] == "changed"]
+    if changed != ["Eject the install discs"] or notes("vm-eject") != ["Explain that the install discs are ejected"]:
+        problems.append(f"VM BUILD   ejecting the install discs changed {changed} and said {notes('vm-eject')}")
+    wanted = [(drive, "-" if drive in ("sda", "sdb", "sdc") else file) for drive, file in drive_table("disks-before-eject")]
+    if drive_table("disks-after-eject") != wanted or len(wanted) != 5:
+        problems.append(f"VM BUILD   after ejecting, the drives hold {drive_table('disks-after-eject')}")
+    if not os.path.exists(f"{build}/state/defined"):
+        problems.append("VM BUILD   an installed VM was taken away")
 
 # Stage 7: the first run takes out exactly what turning IPv6 off had added.
 def grub_params(path):
@@ -762,7 +802,7 @@ if build_stage == "run":
     print("windows vm: a wrong account name and failed starts are reported and leave nothing behind, "
           "Enter stops once the DVD boots,\n            an empty VM of sb's own that is off is built again, "
           "also for the other way of installing,\n            "
-          "any other is left alone (stand-in libvirt)")
+          "any other is left alone, and the install discs go once Windows answers (stand-in libvirt)")
 print("ipv6: turned off in both places, and turned back on without a trace")
 if key_stage == "run":
     print("i3 key: a key that is taken is not set up and the run says so; a free key is, and no key takes it away")

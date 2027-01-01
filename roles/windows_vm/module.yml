@@ -112,6 +112,16 @@ checks:
       that stopped starts over like this: virsh --connect qemu:///system destroy {{ windows_vm_name }},
       then sb apply -m windows_vm, which builds the VM again while it is off and still empty. An
       attended install is yours to finish in the VM's window.
+  # Asked only while Windows' guest agent answers: that is when `sb apply` ejects them.
+  - name: The discs that Windows was installed from are ejected
+    command: |
+      left=$(virsh --connect qemu:///system domblklist {{ windows_vm_name|q }} \
+        | grep -oE '/(sb-.*-(windows|unattend)|virtio-win)\.iso *$' | tr -d '/ ' | xargs)
+      [ -z "$left" ] || { echo "still in: $left"; exit 1; }
+    only_if: virsh --connect qemu:///system guestinfo {{ windows_vm_name|q }} --os
+    warn: true
+    show: true
+    hint: "Run: sb apply -m windows_vm"
   - name: sb-winvm is installed
     command: test -x "$HOME/.local/bin/sb-winvm" && test -f "$HOME/.config/sb-winvm/config.json"
     hint: "Run: sb apply -m windows_vm"
@@ -146,4 +156,6 @@ message: |
   An unattended install takes ten minutes or more and reboots a few times; watch
   it with sb-winvm --console. An attended VM is defined but not started:
   sb-winvm --console starts it; then press a key in its window at "Press any key
-  to boot from CD or DVD". The virtio drivers are on the second CD drive.
+  to boot from CD or DVD". The virtio drivers are on the second CD drive; once
+  Windows runs, start virtio-win-guest-tools.exe from there.
+  When Windows is installed and running, the next sb apply ejects the install discs.

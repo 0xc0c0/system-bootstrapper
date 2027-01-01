@@ -4,6 +4,7 @@
 # windows_vm module did. Files in that directory steer it:
 #   fail-start    `start` fails
 #   no-dvd-boot   the VM never reads the Windows DVD, as if no key reached its prompt
+#   agent         Windows' guest agent answers while the VM runs
 set -eu
 state="$SB_FAKE_LIBVIRT"
 echo "virsh $*" >> "$state/calls"
@@ -43,6 +44,23 @@ case "$action" in
     echo " Target   Source"
     echo "------------------"
     cat "$state/disks"
+    ;;
+  guestinfo)
+    defined "$1"
+    if [ ! -e "$state/running" ] || [ ! -e "$state/agent" ]; then
+      echo "error: Guest agent is not responding: QEMU guest agent is not connected" >&2
+      exit 1
+    fi
+    echo "os.id               : mswindows"
+    ;;
+  change-media)
+    # Only the one form the module uses. Like the real one, it refuses an empty drive.
+    defined "$1"
+    [ "$3 $4 $5" = "--eject --live --config" ] || { echo "stand-in virsh: unexpected options: $*" >&2; exit 2; }
+    grep -q "^ $2 .*/" "$state/disks" || { echo "error: The disk device '$2' doesn't have media" >&2; exit 1; }
+    sed "s|^ $2 .*| $2      -|" "$state/disks" > "$state/disks.new"
+    mv "$state/disks.new" "$state/disks"
+    echo "Successfully ejected media."
     ;;
   domblkstat)
     # A VM reads its DVD in earnest once a key was pressed at the DVD's boot prompt.
